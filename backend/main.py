@@ -13,6 +13,7 @@ from fastapi import FastAPI  # noqa: E402
 
 from backend.api.diagnostics import router as diagnostics_router  # noqa: E402
 from backend.api.jobs import router as jobs_router  # noqa: E402
+from backend.api.models import router as models_router  # noqa: E402
 from backend.api.settings import router as settings_router  # noqa: E402
 from backend.capture.aggregate_cleanup import cleanup_phantom_aggregates  # noqa: E402
 from backend.capture.hal_trace import is_tap_trace_enabled  # noqa: E402
@@ -65,6 +66,7 @@ def create_app() -> FastAPI:
     app.include_router(settings_router)
     app.include_router(diagnostics_router)
     app.include_router(jobs_router)
+    app.include_router(models_router)
 
     log_event(
         logger,
@@ -75,6 +77,9 @@ def create_app() -> FastAPI:
                 "/settings/capabilities",
                 "/diagnostics/bundle",
                 "/jobs",
+                "/models/status",
+                "/models/install",
+                "/models/verify",
             ]
         },
     )

@@ -33,8 +33,10 @@ PRESET_TO_MODEL_ID: dict[Preset, str] = {
 DEFAULT_PRESET = Preset.BALANCED
 
 # Critical files required for mlx-whisper to load a model. Names follow the
-# raw layout published by mlx-community on HuggingFace.
-_DEFAULT_CRITICAL_FILES: tuple[str, ...] = ("weights.safetensors", "config.json", "tokenizer.json")
+# raw layout published by mlx-community on HuggingFace. mlx-whisper relies on
+# the bundled tiktoken tokenizer, so the model repo itself does NOT ship a
+# tokenizer.json — only weights and config.
+_DEFAULT_CRITICAL_FILES: tuple[str, ...] = ("weights.safetensors", "config.json")
 
 
 def model_id_for(preset: Preset | str) -> str:
