@@ -3,6 +3,7 @@ import multiprocessing
 if __name__ == "__main__":
     multiprocessing.freeze_support()
 
+import os
 import sys
 from pathlib import Path
 
@@ -49,7 +50,12 @@ def create_app() -> FastAPI:
     app = FastAPI(title="TranscriberApp Backend", version=APP_VERSION)
     app.state.capabilities = capabilities
     app.state.phantom_cleanup = phantom_result
-    app.state.queue_manager = QueueManager()
+    ffmpeg_path = (capabilities.get("tools") or {}).get("ffmpeg_path")
+    use_mock_engine = os.environ.get("TRANSCRIBER_USE_MOCK_ENGINE") == "1"
+    app.state.queue_manager = QueueManager(
+        ffmpeg_path=ffmpeg_path,
+        use_mock_engine=use_mock_engine,
+    )
 
     @app.on_event("startup")
     async def _start_queue() -> None:
