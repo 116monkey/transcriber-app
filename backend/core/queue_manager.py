@@ -1,0 +1,327 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import tempfile
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+
+from ..asr import mock_engine
+from ..asr.transcript_schema import save_transcript
+from . import storage
+from .logging_setup import get_logger, log_event
+
+JobState = Literal[
+    "created",
+    "queued",
+    "preprocessing",
+    "transcribing",
+    "post_processing",
+    "exporting",
+    "completed",
+    "failed",
+]
+
+FailureReason = Literal[
+    "ffmpeg",
+    "model_load",
+    "vad",
+    "transcribe",
+    "merge",
+    "export",
+    "internal",
+    "interrupted_restart",
+]
+
+_ACTIVE_STATES: frozenset[str] = frozenset(
+    {"preprocessing", "transcribing", "post_processing", "exporting"}
+)
+_INCOMPLETE_ON_RESTART: frozenset[str] = frozenset(
+    {"created", "queued", "preprocessing", "transcribing", "post_processing", "exporting"}
+)
+
+_STAGE_TO_FAILURE: dict[str, FailureReason] = {
+    "preprocessing": "ffmpeg",
+    "transcribing": "transcribe",
+    "post_processing": "merge",
+    "exporting": "export",
+}
+
+
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+@dataclass
+class Job:
+    id: str
+    file_path: str
+    original_filename: str
+    language: str
+    preset: str
+    state: JobState
+    failure_reason: FailureReason | None
+    created_at: str
+    updated_at: str
+    transcript_path: str | None = None
+    error_message: str | None = None
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Job":
+        return cls(
+            id=data["id"],
+            file_path=data["file_path"],
+            original_filename=data["original_filename"],
+            language=data["language"],
+            preset=data["preset"],
+            state=data["state"],
+            failure_reason=data.get("failure_reason"),
+            created_at=data["created_at"],
+            updated_at=data["updated_at"],
+            transcript_path=data.get("transcript_path"),
+            error_message=data.get("error_message"),
+        )
+
+
+@dataclass
+class _StageError(Exception):
+    stage: str
+    message: str
+
+    def __str__(self) -> str:  # pragma: no cover - trivial
+        return f"{self.stage}: {self.message}"
+
+
+@dataclass
+class _Snapshot:
+    jobs: dict[str, Job] = field(default_factory=dict)
+
+
+class QueueManager:
+    def __init__(self) -> None:
+        self._jobs: dict[str, Job] = {}
+        self._queue: asyncio.Queue[str] = asyncio.Queue()
+        self._worker_task: asyncio.Task | None = None
+        self._active_transcribe_lock = asyncio.Lock()
+        self._active_preprocess_lock = asyncio.Lock()
+        self._recording_active = False
+        self._stop_event = asyncio.Event()
+        self._state_lock = asyncio.Lock()
+        self._logger = get_logger("queue")
+        self._state_path = storage.get_jobs_state_path()
+
+    async def start(self) -> None:
+        if self._worker_task is not None:
+            return
+        self._restore_state()
+        for job in self._jobs.values():
+            if job.state == "queued":
+                self._queue.put_nowait(job.id)
+        self._worker_task = asyncio.create_task(self._worker_loop(), name="queue-worker")
+        log_event(self._logger, "queue_worker_started", {"jobs": len(self._jobs)})
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        if self._worker_task is not None:
+            self._worker_task.cancel()
+            try:
+                await self._worker_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._worker_task = None
+        log_event(self._logger, "queue_worker_stopped", {})
+
+    def set_recording_active(self, active: bool) -> None:
+        self._recording_active = active
+        log_event(self._logger, "recording_active_flag", {"active": active})
+
+    async def submit(self, file_path: Path, language: str, preset: str) -> Job:
+        job_id = str(uuid.uuid4())
+        now = _utcnow_iso()
+        job = Job(
+            id=job_id,
+            file_path=str(file_path),
+            original_filename=file_path.name,
+            language=language,
+            preset=preset,
+            state="created",
+            failure_reason=None,
+            created_at=now,
+            updated_at=now,
+        )
+        self._jobs[job_id] = job
+        log_event(
+            self._logger,
+            "job_created",
+            {"job_id": job_id, "file": job.original_filename, "preset": preset, "language": language},
+        )
+        await self._transition(job, "queued")
+        self._queue.put_nowait(job_id)
+        return job
+
+    def list_jobs(self) -> list[Job]:
+        return sorted(self._jobs.values(), key=lambda j: j.created_at)
+
+    def get_job(self, job_id: str) -> Job | None:
+        return self._jobs.get(job_id)
+
+    def delete_job(self, job_id: str) -> Literal["ok", "not_found", "active"]:
+        job = self._jobs.get(job_id)
+        if job is None:
+            return "not_found"
+        if job.state in _ACTIVE_STATES:
+            return "active"
+        if job.transcript_path:
+            transcript_file = storage.get_app_dir() / job.transcript_path
+            try:
+                transcript_file.unlink()
+            except FileNotFoundError:
+                pass
+        del self._jobs[job_id]
+        self._persist_state()
+        log_event(self._logger, "job_deleted", {"job_id": job_id})
+        return "ok"
+
+    async def _worker_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                job_id = await self._queue.get()
+            except asyncio.CancelledError:
+                break
+            if self._recording_active:
+                self._queue.put_nowait(job_id)
+                try:
+                    await asyncio.sleep(0.5)
+                except asyncio.CancelledError:
+                    break
+                continue
+            job = self._jobs.get(job_id)
+            if job is None or job.state != "queued":
+                continue
+            try:
+                await self._run_job(job)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:  # noqa: BLE001 - last-resort guard
+                await self._fail(job, "internal", str(exc))
+
+    async def _run_job(self, job: Job) -> None:
+        stage = "preprocessing"
+        try:
+            async with self._active_preprocess_lock:
+                await self._transition(job, "preprocessing")
+                await asyncio.sleep(0.5)
+
+            stage = "transcribing"
+            async with self._active_transcribe_lock:
+                await self._transition(job, "transcribing")
+                transcript = await mock_engine.transcribe(
+                    Path(job.file_path),
+                    job_id=job.id,
+                    language=job.language,
+                    preset=job.preset,  # type: ignore[arg-type]
+                )
+
+            stage = "post_processing"
+            await self._transition(job, "post_processing")
+            await asyncio.sleep(0.5)
+
+            stage = "exporting"
+            await self._transition(job, "exporting")
+            transcript_path = storage.get_transcripts_dir() / f"{job.id}.json"
+            await asyncio.to_thread(save_transcript, transcript, transcript_path)
+            job.transcript_path = str(transcript_path.relative_to(storage.get_app_dir()))
+
+            await self._transition(job, "completed")
+        except Exception as exc:  # noqa: BLE001 - mapped to failure reason
+            reason = _STAGE_TO_FAILURE.get(stage, "internal")
+            await self._fail(job, reason, str(exc))
+
+    async def _transition(self, job: Job, new_state: JobState) -> None:
+        previous = job.state
+        job.state = new_state
+        job.updated_at = _utcnow_iso()
+        log_event(
+            self._logger,
+            "job_state_change",
+            {"job_id": job.id, "from": previous, "to": new_state},
+        )
+        await asyncio.to_thread(self._persist_state)
+
+    async def _fail(self, job: Job, reason: FailureReason, message: str) -> None:
+        previous = job.state
+        job.state = "failed"
+        job.failure_reason = reason
+        job.error_message = message
+        job.updated_at = _utcnow_iso()
+        log_event(
+            self._logger,
+            "job_state_change",
+            {"job_id": job.id, "from": previous, "to": "failed", "failure_reason": reason, "error": message},
+        )
+        await asyncio.to_thread(self._persist_state)
+
+    def _persist_state(self) -> None:
+        payload = {
+            "version": 1,
+            "jobs": [j.to_dict() for j in self._jobs.values()],
+        }
+        path = self._state_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
+            raise
+
+    def _restore_state(self) -> None:
+        path = self._state_path
+        if not path.exists():
+            return
+        try:
+            with path.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+            raw_jobs = data.get("jobs", [])
+            restored: dict[str, Job] = {}
+            for item in raw_jobs:
+                job = Job.from_dict(item)
+                if job.state in _INCOMPLETE_ON_RESTART:
+                    job.state = "failed"
+                    job.failure_reason = "interrupted_restart"
+                    job.error_message = "Job was interrupted by backend restart"
+                    job.updated_at = _utcnow_iso()
+                restored[job.id] = job
+            self._jobs = restored
+            log_event(
+                self._logger,
+                "queue_state_restored",
+                {"jobs": len(restored)},
+            )
+            self._persist_state()
+        except (json.JSONDecodeError, OSError, KeyError) as exc:
+            backup = path.with_name(
+                f"{path.stem}.broken-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}{path.suffix}"
+            )
+            try:
+                path.rename(backup)
+            except OSError:
+                pass
+            log_event(
+                self._logger,
+                "queue_state_restore_failed",
+                {"error": str(exc), "backup": str(backup)},
+            )
+            self._jobs = {}

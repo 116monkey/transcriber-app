@@ -12,9 +12,11 @@ if __package__ in (None, ""):
 from fastapi import FastAPI  # noqa: E402
 
 from backend.api.diagnostics import router as diagnostics_router  # noqa: E402
+from backend.api.jobs import router as jobs_router  # noqa: E402
 from backend.api.settings import router as settings_router  # noqa: E402
 from backend.capture.aggregate_cleanup import cleanup_phantom_aggregates  # noqa: E402
 from backend.capture.hal_trace import is_tap_trace_enabled  # noqa: E402
+from backend.core import storage  # noqa: E402
 from backend.core.capability_probe import run_capability_probe  # noqa: E402
 from backend.core.config import APP_VERSION, BACKEND_HOST, BACKEND_PORT  # noqa: E402
 from backend.core.logging_setup import (  # noqa: E402
@@ -22,10 +24,12 @@ from backend.core.logging_setup import (  # noqa: E402
     get_logger,
     log_event,
 )
+from backend.core.queue_manager import QueueManager  # noqa: E402
 
 
 def create_app() -> FastAPI:
     configure_logging()
+    storage.ensure_app_dirs()
     logger = get_logger("main")
     log_event(
         logger,
@@ -44,6 +48,15 @@ def create_app() -> FastAPI:
     app = FastAPI(title="TranscriberApp Backend", version=APP_VERSION)
     app.state.capabilities = capabilities
     app.state.phantom_cleanup = phantom_result
+    app.state.queue_manager = QueueManager()
+
+    @app.on_event("startup")
+    async def _start_queue() -> None:
+        await app.state.queue_manager.start()
+
+    @app.on_event("shutdown")
+    async def _stop_queue() -> None:
+        await app.state.queue_manager.stop()
 
     @app.get("/health")
     def health() -> dict:
@@ -51,8 +64,20 @@ def create_app() -> FastAPI:
 
     app.include_router(settings_router)
     app.include_router(diagnostics_router)
+    app.include_router(jobs_router)
 
-    log_event(logger, "backend_ready", {"endpoints": ["/health", "/settings/capabilities", "/diagnostics/bundle"]})
+    log_event(
+        logger,
+        "backend_ready",
+        {
+            "endpoints": [
+                "/health",
+                "/settings/capabilities",
+                "/diagnostics/bundle",
+                "/jobs",
+            ]
+        },
+    )
     return app
 
 

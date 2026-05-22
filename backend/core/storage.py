@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from .config import APP_SUPPORT_DIR, LOGS_DIR
+
+INPUTS_DIR = APP_SUPPORT_DIR / "inputs"
+RECORDINGS_DIR = APP_SUPPORT_DIR / "recordings"
+PREPROCESSED_DIR = APP_SUPPORT_DIR / "preprocessed"
+TRANSCRIPTS_DIR = APP_SUPPORT_DIR / "transcripts"
+EXPORTS_DIR = APP_SUPPORT_DIR / "exports"
+CACHE_DIR = APP_SUPPORT_DIR / "cache"
+DIAGNOSTICS_DIR = APP_SUPPORT_DIR / "diagnostics"
+
+JOBS_STATE_PATH = APP_SUPPORT_DIR / "jobs_state.json"
+
+_ALL_DIRS = (
+    APP_SUPPORT_DIR,
+    INPUTS_DIR,
+    RECORDINGS_DIR,
+    PREPROCESSED_DIR,
+    TRANSCRIPTS_DIR,
+    EXPORTS_DIR,
+    LOGS_DIR,
+    CACHE_DIR,
+    DIAGNOSTICS_DIR,
+)
+
+
+def ensure_app_dirs() -> None:
+    for directory in _ALL_DIRS:
+        directory.mkdir(parents=True, exist_ok=True)
+
+
+def get_app_dir() -> Path:
+    return APP_SUPPORT_DIR
+
+
+def get_inputs_dir() -> Path:
+    return INPUTS_DIR
+
+
+def get_recordings_dir() -> Path:
+    return RECORDINGS_DIR
+
+
+def get_preprocessed_dir() -> Path:
+    return PREPROCESSED_DIR
+
+
+def get_transcripts_dir() -> Path:
+    return TRANSCRIPTS_DIR
+
+
+def get_exports_dir() -> Path:
+    return EXPORTS_DIR
+
+
+def get_logs_dir() -> Path:
+    return LOGS_DIR
+
+
+def get_cache_dir() -> Path:
+    return CACHE_DIR
+
+
+def get_diagnostics_dir() -> Path:
+    return DIAGNOSTICS_DIR
+
+
+def get_jobs_state_path() -> Path:
+    return JOBS_STATE_PATH
+
+
+_FORBIDDEN_FS_CHARS = re.compile(r'[\\/:*?"<>|]')
+
+
+def _sanitize_filename(name: str) -> str:
+    cleaned = _FORBIDDEN_FS_CHARS.sub("_", name).strip()
+    return cleaned or "file"
+
+
+def unique_path(target_dir: Path, filename: str) -> Path:
+    """Return a path inside target_dir whose basename does not yet exist.
+
+    Collisions get suffixed " (1)", " (2)", ... before the extension.
+    """
+    target_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = _sanitize_filename(filename)
+    candidate = target_dir / safe_name
+    if not candidate.exists():
+        return candidate
+    stem = candidate.stem
+    suffix = candidate.suffix
+    counter = 1
+    while True:
+        candidate = target_dir / f"{stem} ({counter}){suffix}"
+        if not candidate.exists():
+            return candidate
+        counter += 1
+
+
+def safe_copy_to_inputs(src: Path) -> Path:
+    """Copy src into INPUTS_DIR, deduplicating the filename on collision.
+
+    Returns the destination path actually written.
+    """
+    import shutil
+
+    if not src.is_file():
+        raise FileNotFoundError(f"Source file does not exist: {src}")
+    dest = unique_path(INPUTS_DIR, src.name)
+    shutil.copy2(src, dest)
+    return dest
+
+
+ensure_app_dirs()
