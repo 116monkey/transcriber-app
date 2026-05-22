@@ -1,0 +1,73 @@
+import multiprocessing
+
+if __name__ == "__main__":
+    multiprocessing.freeze_support()
+
+import sys
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from fastapi import FastAPI  # noqa: E402
+
+from backend.api.diagnostics import router as diagnostics_router  # noqa: E402
+from backend.api.settings import router as settings_router  # noqa: E402
+from backend.capture.aggregate_cleanup import cleanup_phantom_aggregates  # noqa: E402
+from backend.capture.hal_trace import is_tap_trace_enabled  # noqa: E402
+from backend.core.capability_probe import run_capability_probe  # noqa: E402
+from backend.core.config import APP_VERSION, BACKEND_HOST, BACKEND_PORT  # noqa: E402
+from backend.core.logging_setup import (  # noqa: E402
+    configure_logging,
+    get_logger,
+    log_event,
+)
+
+
+def create_app() -> FastAPI:
+    configure_logging()
+    logger = get_logger("main")
+    log_event(
+        logger,
+        "backend_start",
+        {
+            "version": APP_VERSION,
+            "host": BACKEND_HOST,
+            "port": BACKEND_PORT,
+            "tap_trace": is_tap_trace_enabled(),
+        },
+    )
+
+    phantom_result = cleanup_phantom_aggregates()
+    capabilities = run_capability_probe(phantom_result)
+
+    app = FastAPI(title="TranscriberApp Backend", version=APP_VERSION)
+    app.state.capabilities = capabilities
+    app.state.phantom_cleanup = phantom_result
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"status": "ok", "version": APP_VERSION}
+
+    app.include_router(settings_router)
+    app.include_router(diagnostics_router)
+
+    log_event(logger, "backend_ready", {"endpoints": ["/health", "/settings/capabilities", "/diagnostics/bundle"]})
+    return app
+
+
+def main() -> None:
+    import uvicorn
+
+    app = create_app()
+    uvicorn.run(
+        app,
+        host=BACKEND_HOST,
+        port=BACKEND_PORT,
+        log_level="warning",
+        access_log=False,
+    )
+
+
+if __name__ == "__main__":
+    main()
