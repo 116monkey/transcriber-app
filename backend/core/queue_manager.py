@@ -213,7 +213,19 @@ class QueueManager:
         self._recording_active = active
         log_event(self._logger, "recording_active_flag", {"active": active})
 
-    async def submit(self, file_path: Path, language: str, preset: str) -> Job:
+    async def submit(
+        self,
+        file_path: Path,
+        language: str,
+        preset: str,
+        *,
+        recording_mode: Literal["online_meeting", "in_person_meeting"] | None = None,
+    ) -> Job:
+        # Detect scenario BEFORE creating the Job. If probe fails on a
+        # broken upload, we propagate FfmpegError and create no job at
+        # all — cleanup of the inputs/ copy is the API layer's job (#10).
+        detected_scenario = await self._detect_scenario(file_path, recording_mode)
+
         job_id = str(uuid.uuid4())
         now = _utcnow_iso()
         job = Job(
@@ -226,16 +238,166 @@ class QueueManager:
             failure_reason=None,
             created_at=now,
             updated_at=now,
+            detected_scenario=detected_scenario,
+            recording_mode=recording_mode,
         )
         self._jobs[job_id] = job
         log_event(
             self._logger,
             "job_created",
-            {"job_id": job_id, "file": job.original_filename, "preset": preset, "language": language},
+            {
+                "job_id": job_id,
+                "file": job.original_filename,
+                "preset": preset,
+                "language": language,
+                "detected_scenario": detected_scenario,
+                "recording_mode": recording_mode,
+            },
         )
-        await self._transition(job, "queued")
-        self._queue.put_nowait(job_id)
+        # v4: job waits for user confirmation (diarization on/off, hint,
+        # was_not_alone). It does NOT enter the work queue here — that
+        # happens in confirm_jobs(). cancel_awaiting() is the way out.
+        await self._transition(job, "awaiting_confirmation")
         return job
+
+    async def _detect_scenario(
+        self,
+        file_path: Path,
+        recording_mode: Literal["online_meeting", "in_person_meeting"] | None,
+    ) -> Literal["online", "in_person", "uploaded_mono", "uploaded_stereo"]:
+        if recording_mode == "online_meeting":
+            return "online"
+        if recording_mode == "in_person_meeting":
+            return "in_person"
+        # Uploaded path — probe channel count via ffmpeg/ffprobe.
+        # >=2 channels are treated as stereo regardless of layout;
+        # 5.1 uploads (rare) will use channels 0/1 in ffmpeg_pipeline.
+        channels = await asyncio.to_thread(self._probe_channels, file_path)
+        return "uploaded_mono" if channels <= 1 else "uploaded_stereo"
+
+    def _probe_channels(self, file_path: Path) -> int:
+        if self._ffmpeg is None:
+            # Mock mode has no ffmpeg binary to probe with. Default to
+            # mono — tests that need a specific scenario pass
+            # recording_mode explicitly.
+            return 1
+        return self._ffmpeg.probe_channels(file_path)
+
+    async def confirm_jobs(
+        self,
+        job_ids: list[str],
+        *,
+        diarization_enabled: bool,
+        n_speakers_hint: int | None,
+        user_was_not_alone_in_room: bool,
+    ) -> tuple[list[str], list[dict]]:
+        """Bulk-confirm awaiting jobs and put them on the work queue.
+
+        Returns (confirmed_ids, skipped) where skipped items look like
+        {"job_id": str, "reason": "not_found" | "not_awaiting_confirmation",
+         "current_state": JobState | None}.
+
+        user_was_not_alone_in_room is silently coerced to False for any
+        job whose detected_scenario isn't stereo (online / uploaded_stereo);
+        an INFO log "user_was_not_alone_in_room_ignored" is emitted per
+        affected job so the discrepancy is visible in diagnostics.
+        """
+        confirmed: list[str] = []
+        skipped: list[dict] = []
+        async with self._state_lock:
+            for jid in job_ids:
+                job = self._jobs.get(jid)
+                if job is None:
+                    skipped.append(
+                        {"job_id": jid, "reason": "not_found", "current_state": None}
+                    )
+                    continue
+                if job.state != "awaiting_confirmation":
+                    skipped.append(
+                        {
+                            "job_id": jid,
+                            "reason": "not_awaiting_confirmation",
+                            "current_state": job.state,
+                        }
+                    )
+                    continue
+
+                is_stereo_scenario = job.detected_scenario in (
+                    "online",
+                    "uploaded_stereo",
+                )
+                effective_was_not_alone = (
+                    user_was_not_alone_in_room and is_stereo_scenario
+                )
+                if user_was_not_alone_in_room and not effective_was_not_alone:
+                    log_event(
+                        self._logger,
+                        "user_was_not_alone_in_room_ignored",
+                        {
+                            "job_id": jid,
+                            "detected_scenario": job.detected_scenario,
+                        },
+                    )
+
+                job.diarization_enabled = diarization_enabled
+                job.n_speakers_hint = n_speakers_hint
+                job.user_was_not_alone_in_room = effective_was_not_alone
+
+                await self._transition(job, "queued")
+                self._queue.put_nowait(jid)
+                confirmed.append(jid)
+
+        log_event(
+            self._logger,
+            "jobs_confirmed",
+            {
+                "n_confirmed": len(confirmed),
+                "n_skipped": len(skipped),
+                "diarization_enabled": diarization_enabled,
+                "n_speakers_hint": n_speakers_hint,
+                "user_was_not_alone_in_room": user_was_not_alone_in_room,
+            },
+        )
+        return confirmed, skipped
+
+    async def cancel_awaiting(
+        self, job_id: str
+    ) -> Literal["ok", "not_found", "wrong_state"]:
+        """Remove a job that's still awaiting user confirmation.
+
+        Also deletes the copy under inputs/ when the job's file_path
+        lives there. Files outside inputs/ are left alone (defensive —
+        a stray Phase 3 job might reference an original location).
+        Returns a string outcome (no raise) so the API layer can map
+        cleanly to HTTP codes.
+        """
+        async with self._state_lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return "not_found"
+            if job.state != "awaiting_confirmation":
+                return "wrong_state"
+
+            inputs_dir = storage.get_inputs_dir().resolve()
+            file_path = Path(job.file_path).resolve()
+            try:
+                file_is_in_inputs = file_path.is_relative_to(inputs_dir)
+            except (OSError, ValueError):
+                file_is_in_inputs = False
+            if file_is_in_inputs:
+                file_path.unlink(missing_ok=True)
+
+            del self._jobs[job_id]
+            await asyncio.to_thread(self._persist_state)
+            log_event(
+                self._logger,
+                "job_cancelled",
+                {
+                    "job_id": job_id,
+                    "detected_scenario": job.detected_scenario,
+                },
+            )
+            return "ok"
 
     def list_jobs(self) -> list[Job]:
         return sorted(self._jobs.values(), key=lambda j: j.created_at)

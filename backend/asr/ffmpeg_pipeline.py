@@ -51,6 +51,15 @@ class FfmpegPreprocessor:
 
         return shutil.which("ffprobe")
 
+    def probe_channels(self, input_path: Path) -> int:
+        """Return the number of audio channels for input_path.
+
+        Thin public wrapper over the existing _probe pipeline used by
+        QueueManager._detect_scenario at job submission time. Raises
+        FfmpegError on probe failure (same path as preprocess()).
+        """
+        return int(self._probe(input_path)["channels"])
+
     def preprocess(self, input_path: Path, job_id: str) -> PreprocessedAudio:
         if not input_path.is_file():
             raise FfmpegError(f"input_not_found: {input_path}")
