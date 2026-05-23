@@ -32,9 +32,11 @@ from .logging_setup import get_logger, log_event
 
 JobState = Literal[
     "created",
+    "awaiting_confirmation",
     "queued",
     "preprocessing",
     "transcribing",
+    "diarization",
     "post_processing",
     "exporting",
     "completed",
@@ -46,23 +48,41 @@ FailureReason = Literal[
     "model_load",
     "vad",
     "transcribe",
-    "merge",
+    "diarization",
+    "post_processing",
+    "merge",            # deprecated: pre-Phase-4 this was post_processing.
+                        # New post_processing failures get reason
+                        # "post_processing". "merge" is kept only for
+                        # backward compatibility with persisted failed-jobs
+                        # from Phase 3.
     "export",
     "internal",
     "interrupted_restart",
 ]
 
 _ACTIVE_STATES: frozenset[str] = frozenset(
-    {"preprocessing", "transcribing", "post_processing", "exporting"}
+    {"preprocessing", "transcribing", "diarization", "post_processing", "exporting"}
 )
+# awaiting_confirmation is intentionally absent: it's passive waiting for
+# user input, no compute has started, and it must survive a backend
+# restart so the user sees the same confirmation card after restart.
 _INCOMPLETE_ON_RESTART: frozenset[str] = frozenset(
-    {"created", "queued", "preprocessing", "transcribing", "post_processing", "exporting"}
+    {
+        "created",
+        "queued",
+        "preprocessing",
+        "transcribing",
+        "diarization",
+        "post_processing",
+        "exporting",
+    }
 )
 
 _STAGE_TO_FAILURE: dict[str, FailureReason] = {
     "preprocessing": "ffmpeg",
     "transcribing": "transcribe",
-    "post_processing": "merge",
+    "diarization": "diarization",
+    "post_processing": "post_processing",
     "exporting": "export",
 }
 
@@ -90,6 +110,14 @@ class Job:
     updated_at: str
     transcript_path: str | None = None
     error_message: str | None = None
+    # v4 fields — populated by submit/confirm flow in #8 and consumed by
+    # the new _run_job pipeline in #9. Defaults make every previously
+    # persisted Phase 3 job loadable without migration.
+    detected_scenario: Literal["online", "in_person", "uploaded_mono", "uploaded_stereo"] | None = None
+    recording_mode: Literal["online_meeting", "in_person_meeting"] | None = None
+    diarization_enabled: bool = False
+    n_speakers_hint: int | None = None
+    user_was_not_alone_in_room: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -108,6 +136,11 @@ class Job:
             updated_at=data["updated_at"],
             transcript_path=data.get("transcript_path"),
             error_message=data.get("error_message"),
+            detected_scenario=data.get("detected_scenario"),
+            recording_mode=data.get("recording_mode"),
+            diarization_enabled=data.get("diarization_enabled", False),
+            n_speakers_hint=data.get("n_speakers_hint"),
+            user_was_not_alone_in_room=data.get("user_was_not_alone_in_room", False),
         )
 
 
