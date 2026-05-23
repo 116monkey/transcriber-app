@@ -67,6 +67,7 @@ async def transcribe(
             sha256=sha256,
             is_dual_channel_recording=False,
         ),
+        speaker_display_names={},
         processing=ProcessingMetadata(
             engine="mock",
             model_preset=preset,
@@ -76,7 +77,6 @@ async def transcribe(
             vad=None,
             leakage_filter_applied=False,
             processing_time_seconds=processing_time,
-            speaker_display_names={},
         ),
         segments=segments,
         full_text=full_text,
