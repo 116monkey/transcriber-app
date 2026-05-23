@@ -1,14 +1,89 @@
+# Phase 4 lock — full pin of direct deps + every transitive.
+#
+# Resolved once in a clean Python 3.11 venv by installing the previous
+# Phase 3 direct deps together with Phase 4 additions (resemblyzer,
+# scikit-learn, soundfile). Pinning every transitive guarantees future
+# `pip install -r requirements.txt` reproduces this exact set.
+#
+# Do not loosen any pin without an explicit task — non-negotiable from
+# CLAUDE.md ("Never loosen Python or npm dependency pins"). Diarization
+# stack (Resemblyzer + sklearn AgglomerativeClustering, offline) is
+# fixed by v4 architecture; do not replace with pyannote.
+
+# setuptools build-time pin: setuptools>=82 removes pkg_resources,
+# which webrtcvad==2.0.10 (transitive of resemblyzer, unmaintained
+# since 2019) imports at module load. Do NOT bump without migrating
+# webrtcvad or replacing resemblyzer.
+setuptools==80.9.0
+
+# --- direct + transitive deps, alphabetical ---
+Jinja2==3.1.6
+MarkupSafe==3.0.3
+PyYAML==6.0.3
+Resemblyzer==0.1.4
+annotated-doc==0.0.4
+annotated-types==0.7.0
+anyio==4.13.0
+audioread==3.1.0
+certifi==2026.5.20
+cffi==2.0.0
+charset-normalizer==3.4.7
+click==8.4.1
+decorator==5.3.1
 fastapi==0.136.1
-uvicorn==0.46.0
-pydantic==2.13.4
-pyobjc-framework-CoreAudio==12.1
-pyobjc-framework-Cocoa==12.1
-pyobjc-framework-AVFoundation==12.1
+filelock==3.29.0
+flatbuffers==25.12.19
+fsspec==2026.4.0
+h11==0.16.0
+huggingface-hub==0.27.1
+idna==3.16
+joblib==1.5.3
+lazy-loader==0.5
+librosa==0.11.0
+llvmlite==0.47.0
 mlx-whisper==0.4.2
 mlx==0.21.1
+more-itertools==11.1.0
+mpmath==1.3.0
+msgpack==1.1.2
+networkx==3.6.1
+numba==0.65.1
+numpy==1.26.4
+onnxruntime==1.26.0
+packaging==26.2
+platformdirs==4.9.6
+pooch==1.9.0
+protobuf==7.35.0
+pycparser==3.0
+pydantic==2.13.4
+pydantic_core==2.46.4
+pyobjc-core==12.1
+pyobjc-framework-AVFoundation==12.1
+pyobjc-framework-Cocoa==12.1
+pyobjc-framework-CoreAudio==12.1
+pyobjc-framework-CoreMedia==12.1
+pyobjc-framework-Quartz==12.1
+regex==2026.5.9
+requests==2.32.3
+scikit-learn==1.8.0
+scipy==1.17.1
+silero-vad==5.1.2
+soundfile==0.13.1
+soxr==1.1.0
+starlette==1.0.1
+sympy==1.14.0
+threadpoolctl==3.6.0
+tiktoken==0.13.0
 torch==2.2.2
 torchaudio==2.2.2
-silero-vad==5.1.2
-huggingface-hub==0.27.1
-requests==2.32.3
-numpy==1.26.4
+tqdm==4.67.3
+typing-inspection==0.4.2
+# typing: legacy backport, transitively required by resemblyzer's setup.py
+# (Requires: typing). Cannot be removed without --no-deps install of
+# resemblyzer. Shadows stdlib typing only on Python <3.5; on 3.11 the
+# stdlib version wins via sys.path order (verified harmless).
+typing==3.7.4.3
+typing_extensions==4.15.0
+urllib3==2.7.0
+uvicorn==0.46.0
+webrtcvad==2.0.10
