@@ -13,9 +13,11 @@ if __package__ in (None, ""):
 from fastapi import FastAPI  # noqa: E402
 
 from backend.api.diagnostics import router as diagnostics_router  # noqa: E402
+from backend.api.export import router as export_router  # noqa: E402
 from backend.api.jobs import router as jobs_router  # noqa: E402
 from backend.api.models import router as models_router  # noqa: E402
 from backend.api.settings import router as settings_router  # noqa: E402
+from backend.api.transcripts import router as transcripts_router  # noqa: E402
 from backend.capture.aggregate_cleanup import cleanup_phantom_aggregates  # noqa: E402
 from backend.capture.hal_trace import is_tap_trace_enabled  # noqa: E402
 from backend.core import storage  # noqa: E402
@@ -73,6 +75,8 @@ def create_app() -> FastAPI:
     app.include_router(diagnostics_router)
     app.include_router(jobs_router)
     app.include_router(models_router)
+    app.include_router(export_router)
+    app.include_router(transcripts_router)
 
     log_event(
         logger,
@@ -83,9 +87,15 @@ def create_app() -> FastAPI:
                 "/settings/capabilities",
                 "/diagnostics/bundle",
                 "/jobs",
+                "/jobs/confirm",
+                "/jobs/{job_id}/cancel",
                 "/models/status",
                 "/models/install",
                 "/models/verify",
+                "/transcripts/{job_id}/speaker-name",
+                "/export/{job_id}/markdown",
+                "/export/{job_id}/json",
+                "/export/{job_id}/save_markdown",
             ]
         },
     )
