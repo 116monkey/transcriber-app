@@ -1,3 +1,13 @@
+"""Mock ASR engine — state-machine harness, NOT a fake diarizer.
+
+NOTE: mock-produced TranscriptDocuments intentionally have
+processing.diarization=None (the schema default) regardless of any
+job-level diarization params. Real path (queue_manager._run_job)
+always emits DiarizationOn or DiarizationOff. Do not "fix" this to
+fake-diarize — losing the None marker would make mock-transcripts
+indistinguishable from real ones in downstream tests.
+"""
+
 from __future__ import annotations
 
 import asyncio
