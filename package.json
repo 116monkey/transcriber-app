@@ -19,9 +19,6 @@
     "build:renderer": "npm --workspace renderer run build",
     "type-check": "tsc -p electron --noEmit && npm --workspace renderer run type-check"
   },
-  "dependencies": {
-    "electron-is-dev": "3.0.1"
-  },
   "devDependencies": {
     "@types/node": "20.17.6",
     "concurrently": "9.1.0",
