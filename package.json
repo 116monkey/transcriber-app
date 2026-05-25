@@ -12,6 +12,13 @@
     "node": ">=20.0.0",
     "npm": ">=10.0.0"
   },
+  "scripts": {
+    "dev": "concurrently -k -n vite,electron -c blue,magenta \"npm:dev:renderer\" \"npm:dev:electron\"",
+    "dev:renderer": "npm --workspace renderer run dev",
+    "dev:electron": "tsc -p electron && electron dist/electron/main.js",
+    "build:renderer": "npm --workspace renderer run build",
+    "type-check": "tsc -p electron --noEmit && npm --workspace renderer run type-check"
+  },
   "dependencies": {
     "electron-is-dev": "3.0.1"
   },
