@@ -1,0 +1,295 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { BackendState, BackendStatus } from './types';
+
+const HEALTH_URL = 'http://127.0.0.1:8765/health';
+const HEALTH_POLL_MS = 500;
+const HEALTH_REQ_TIMEOUT_MS = 1000;
+const OVERALL_STARTUP_TIMEOUT_MS = 30_000;
+const SIGTERM_GRACE_MS = 5_000;
+const MAX_AUTO_RETRIES = 1;
+
+export interface BackendSupervisorOptions {
+  projectRoot: string;
+  tapTrace?: boolean;
+  pythonPathOverride?: string;
+}
+
+type Phase = 'idle' | 'starting' | 'running';
+
+export interface BackendSupervisor {
+  on(event: 'status', listener: (status: BackendStatus) => void): this;
+  off(event: 'status', listener: (status: BackendStatus) => void): this;
+  emit(event: 'status', status: BackendStatus): boolean;
+}
+
+export class BackendSupervisor extends EventEmitter {
+  private readonly projectRoot: string;
+  private readonly tapTrace: boolean;
+  private readonly pythonPathOverride: string | undefined;
+
+  private state: BackendState = 'starting';
+  private lastError: string | null = null;
+  private retryCount = 0;
+  private child: ChildProcess | null = null;
+
+  private healthIntervalId: NodeJS.Timeout | null = null;
+  private overallTimeoutId: NodeJS.Timeout | null = null;
+  private logStream: fs.WriteStream | null = null;
+
+  private phase: Phase = 'idle';
+  private stopping = false;
+  private currentSession = 0;
+
+  constructor(options: BackendSupervisorOptions) {
+    super();
+    this.projectRoot = options.projectRoot;
+    this.tapTrace = options.tapTrace ?? false;
+    this.pythonPathOverride = options.pythonPathOverride;
+  }
+
+  getStatus(): BackendStatus {
+    return {
+      state: this.state,
+      last_error: this.lastError,
+      retry_count: this.retryCount,
+      child_pid: this.child?.pid ?? null,
+    };
+  }
+
+  async start(): Promise<BackendStatus> {
+    if (this.phase !== 'idle') {
+      return this.getStatus();
+    }
+    this.retryCount = 0;
+    this.lastError = null;
+    this.stopping = false;
+    this._spawnAndWatch();
+    return this.getStatus();
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    this._clearTimers();
+    this.currentSession += 1;
+
+    const child = this.child;
+    this.child = null;
+
+    if (!child || child.exitCode !== null || child.killed) {
+      this._closeLogStream();
+      this.phase = 'idle';
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      let killed = false;
+      const timeoutId = setTimeout(() => {
+        if (!killed && child.exitCode === null) {
+          killed = true;
+          child.kill('SIGKILL');
+        }
+      }, SIGTERM_GRACE_MS);
+
+      child.once('exit', () => {
+        clearTimeout(timeoutId);
+        resolve();
+      });
+
+      child.kill('SIGTERM');
+    });
+
+    this._closeLogStream();
+    this.phase = 'idle';
+  }
+
+  private _spawnAndWatch(): void {
+    this.phase = 'starting';
+    this.currentSession += 1;
+    this._setState('starting');
+
+    let pythonPath: string;
+    try {
+      pythonPath = this._resolvePythonPath();
+    } catch (err) {
+      this._fail(err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    const backendScript = path.join(this.projectRoot, 'backend', 'main.py');
+    this._ensureLogStream();
+
+    const child = spawn(pythonPath, ['-u', backendScript], {
+      cwd: this.projectRoot,
+      env: {
+        ...process.env,
+        TAP_TRACE: this.tapTrace ? '1' : '0',
+        PYTHONUNBUFFERED: '1',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    this.child = child;
+
+    if (this.logStream) {
+      const header =
+        `\n--- backend spawn pid=${child.pid ?? '?'} ts=${new Date().toISOString()} ` +
+        `session=${this.currentSession} ---\n`;
+      this.logStream.write(header);
+      child.stdout?.pipe(this.logStream, { end: false });
+      child.stderr?.pipe(this.logStream, { end: false });
+    }
+
+    child.on('exit', (code, signal) => {
+      if (this.stopping) return;
+      if (this.child !== child) return;
+      this._fail(`backend process exited (code=${code}, signal=${signal})`);
+    });
+
+    child.on('error', (err) => {
+      if (this.stopping) return;
+      if (this.child !== child) return;
+      this._fail(`spawn error: ${err.message}`);
+    });
+
+    this._startHealthcheckLoop();
+    this._startOverallTimeout();
+
+    this._emitStatus();
+  }
+
+  private _startHealthcheckLoop(): void {
+    this._clearHealthInterval();
+    this.healthIntervalId = setInterval(() => {
+      void this._pingHealth();
+    }, HEALTH_POLL_MS);
+  }
+
+  private async _pingHealth(): Promise<void> {
+    const mySession = this.currentSession;
+    try {
+      const res = await fetch(HEALTH_URL, {
+        signal: AbortSignal.timeout(HEALTH_REQ_TIMEOUT_MS),
+      });
+      if (mySession !== this.currentSession) return;
+      if (!res.ok) return;
+      const body = (await res.json()) as { status?: string };
+      if (mySession !== this.currentSession) return;
+      if (body.status === 'ok') {
+        this._becomeHealthy();
+      }
+    } catch {
+      // backend not up yet — keep polling until overall timeout fires
+    }
+  }
+
+  private _becomeHealthy(): void {
+    if (this.phase !== 'starting') return;
+    if (this.state === 'healthy') return;
+    this._clearTimers();
+    this.phase = 'running';
+    this.lastError = null;
+    this._setState('healthy');
+  }
+
+  private _startOverallTimeout(): void {
+    this._clearOverallTimeout();
+    this.overallTimeoutId = setTimeout(() => {
+      if (this.state === 'healthy') return;
+      this._fail(
+        `backend did not report healthy within ${OVERALL_STARTUP_TIMEOUT_MS / 1000}s`,
+      );
+    }, OVERALL_STARTUP_TIMEOUT_MS);
+  }
+
+  private _fail(reason: string): void {
+    this._clearTimers();
+    this.currentSession += 1;
+    this.lastError = reason;
+    this.phase = 'idle';
+
+    const child = this.child;
+    this.child = null;
+    if (child && child.exitCode === null && !child.killed) {
+      child.removeAllListeners();
+      child.kill('SIGKILL');
+    }
+
+    if (this.retryCount < MAX_AUTO_RETRIES && !this.stopping) {
+      this.retryCount += 1;
+      this._setState('starting');
+      setImmediate(() => {
+        if (this.stopping) return;
+        this._spawnAndWatch();
+      });
+      return;
+    }
+
+    this._setState('failed');
+  }
+
+  private _setState(next: BackendState): void {
+    this.state = next;
+    this._emitStatus();
+  }
+
+  private _emitStatus(): void {
+    this.emit('status', this.getStatus());
+  }
+
+  private _clearTimers(): void {
+    this._clearHealthInterval();
+    this._clearOverallTimeout();
+  }
+
+  private _clearHealthInterval(): void {
+    if (this.healthIntervalId !== null) {
+      clearInterval(this.healthIntervalId);
+      this.healthIntervalId = null;
+    }
+  }
+
+  private _clearOverallTimeout(): void {
+    if (this.overallTimeoutId !== null) {
+      clearTimeout(this.overallTimeoutId);
+      this.overallTimeoutId = null;
+    }
+  }
+
+  private _resolvePythonPath(): string {
+    if (this.pythonPathOverride && this.pythonPathOverride.length > 0) {
+      return this.pythonPathOverride;
+    }
+    // TODO(phase-8): in packaged builds, resolve to the PyInstaller-onedir
+    //                binary at path.join(app.getPath('appResource'), 'backend',
+    //                'main') instead of the dev .venv. Caller can also pass
+    //                pythonPathOverride explicitly to keep this method simple.
+    const venvPython = path.join(this.projectRoot, '.venv', 'bin', 'python');
+    if (!fs.existsSync(venvPython)) {
+      throw new Error(
+        `python interpreter not found at ${venvPython} ` +
+          `(set TRANSCRIBER_PYTHON to override)`,
+      );
+    }
+    return venvPython;
+  }
+
+  private _ensureLogStream(): void {
+    if (this.logStream) return;
+    const logsDir = path.join(this.projectRoot, 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    // TODO(phase-8): in packaged builds, move logs into app.getPath('userData')
+    //                instead of the project root.
+    const logPath = path.join(logsDir, 'electron-backend.log');
+    this.logStream = fs.createWriteStream(logPath, { flags: 'a' });
+  }
+
+  private _closeLogStream(): void {
+    if (this.logStream) {
+      this.logStream.end();
+      this.logStream = null;
+    }
+  }
+}

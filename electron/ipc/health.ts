@@ -1,23 +1,13 @@
 import { ipcMain, shell } from 'electron';
+import type { BackendSupervisor } from '../backend-supervisor';
 import { IPC_CHANNELS } from '../types';
-import type { BackendStatus } from '../types';
 
-const STUB_STATUS: BackendStatus = {
-  state: 'starting',
-  last_error: null,
-  retry_count: 0,
-  child_pid: null,
-};
+export function registerIpcHandlers(supervisor: BackendSupervisor): void {
+  ipcMain.handle(IPC_CHANNELS.backendStatusGet, () => supervisor.getStatus());
 
-export function registerIpcHandlers(): void {
-  // TODO(phase-5 #4): replace stubs with BackendSupervisor.getStatus() / .start().
-  ipcMain.handle(IPC_CHANNELS.backendStatusGet, async (): Promise<BackendStatus> => {
-    return STUB_STATUS;
-  });
-
-  ipcMain.handle(IPC_CHANNELS.backendRetry, async (): Promise<BackendStatus> => {
-    return STUB_STATUS;
-  });
+  // start() resets retry_count to 0, so the UI Retry button restores the
+  // auto-retry-once budget after a final failed state.
+  ipcMain.handle(IPC_CHANNELS.backendRetry, () => supervisor.start());
 
   ipcMain.handle(
     IPC_CHANNELS.shellOpenExternal,
