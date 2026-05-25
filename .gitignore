@@ -23,3 +23,9 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Node / Electron / Vite
+node_modules/
+dist/
+renderer/dist/
+logs/
