@@ -49,6 +49,10 @@ async function createWindow(): Promise<void> {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      // sandbox: false required for relative require() in preload (types.ts shared
+      // with main). Safe with contextIsolation: true + contextBridge whitelist.
+      // Phase 8 packaging will revisit with bundled preload (esbuild).
+      sandbox: false,
     },
   });
 
