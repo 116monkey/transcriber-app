@@ -42,6 +42,7 @@ export class BackendSupervisor extends EventEmitter {
   private phase: Phase = 'idle';
   private stopping = false;
   private currentSession = 0;
+  private wasHealthyInCurrentSession = false;
 
   constructor(options: BackendSupervisorOptions) {
     super();
@@ -108,6 +109,7 @@ export class BackendSupervisor extends EventEmitter {
   private _spawnAndWatch(): void {
     this.phase = 'starting';
     this.currentSession += 1;
+    this.wasHealthyInCurrentSession = false;
     this._setState('starting');
 
     let pythonPath: string;
@@ -191,6 +193,11 @@ export class BackendSupervisor extends EventEmitter {
     this._clearTimers();
     this.phase = 'running';
     this.lastError = null;
+    this.wasHealthyInCurrentSession = true;
+    // Reset retry budget on success: a later runtime crash will route to
+    // final failed (not auto-retry), and the user's UI Retry button starts
+    // fresh rather than acting as a "third chance".
+    this.retryCount = 0;
     this._setState('healthy');
   }
 
@@ -215,6 +222,18 @@ export class BackendSupervisor extends EventEmitter {
     if (child && child.exitCode === null && !child.killed) {
       child.removeAllListeners();
       child.kill('SIGKILL');
+    }
+
+    // Runtime crash (post-healthy) goes straight to failed — no silent
+    // auto-retry. Reason: backend dying after a successful startup is a
+    // symptom of a real problem (backend bug, CoreAudio race, OOM) and
+    // hiding it behind a respawn would leave any in-flight job in a
+    // non-deterministic state. Surface it loudly; user clicks Retry.
+    // retryCount was reset to 0 on _becomeHealthy, so the user's manual
+    // Retry starts with a fresh auto-retry budget.
+    if (this.wasHealthyInCurrentSession) {
+      this._setState('failed');
+      return;
     }
 
     if (this.retryCount < MAX_AUTO_RETRIES && !this.stopping) {
