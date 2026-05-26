@@ -1,0 +1,101 @@
+:root {
+  /* Surface / text — light default */
+  --color-bg:               #ffffff;
+  --color-surface:          #f5f5f7;
+  --color-surface-elev:     #ffffff;
+  --color-border:           #d2d2d7;
+  --color-text:             #1d1d1f;
+  --color-text-muted:       #6e6e73;
+  --color-text-disabled:    #a1a1a6;
+  --color-text-on-accent:   #ffffff;
+
+  /* State / accent — light default */
+  --color-accent:           #007aff;
+  --color-success:          #34a853;
+  --color-danger:           #d93f3f;
+  --color-warning:          #ff9500;
+  --color-info:             #0a84ff;
+  --color-pending:          #af52de;
+  --color-neutral:          #86868b;
+
+  /* Spacing */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* Radius */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-pill: 999px;
+
+  /* Typography */
+  --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-family-mono: ui-monospace, "SF Mono", Menlo, Monaco, "Cascadia Mono", monospace;
+  --font-size-xs: 11px;
+  --font-size-sm: 12px;
+  --font-size-md: 13px;
+  --font-size-lg: 15px;
+  --font-size-xl: 18px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --line-height-tight: 1.3;
+  --line-height-normal: 1.5;
+
+  /* Shadow — light default */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
+
+  /* Z-index */
+  --z-base: 0;
+  --z-card: 10;
+  --z-overlay: 100;
+  --z-modal: 1000;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg:             #1e1e1e;
+    --color-surface:        #2a2a2a;
+    --color-surface-elev:   #333333;
+    --color-border:         #3a3a3a;
+    --color-text:           #eaeaea;
+    --color-text-muted:     #999999;
+    --color-text-disabled:  #666666;
+    --color-text-on-accent: #ffffff;
+
+    --color-accent:         #0a84ff;
+    --color-success:        #3aa676;
+    --color-danger:         #cc4b4b;
+    --color-warning:        #ff9f0a;
+    --color-info:           #4a9eff;
+    --color-pending:        #bf5af2;
+    --color-neutral:        #888888;
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
+
+    color-scheme: dark;
+  }
+}
+
+/* Minimal globals so tokens are usable. No background/color on body —
+   App.tsx still owns its own surface until migrated in commit #9. */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-family);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-normal);
+  -webkit-font-smoothing: antialiased;
+}
