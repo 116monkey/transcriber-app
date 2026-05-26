@@ -1,0 +1,366 @@
+import {
+  useEffect,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react';
+import { useQueueStore, type DropError } from '../store/queueStore';
+import type { DetectedScenario, JobState, JobSummary } from '../types/backend';
+import './FileQueue.css';
+
+/**
+ * FileQueue — drop-zone + Browse button + job list. Smart component:
+ * reads useQueueStore() directly, takes no props. Mounted by App.tsx
+ * in commit #9; renders nothing pertaining to confirmation or
+ * transcript display (those are ConfirmationCard / TranscriptView).
+ *
+ * Layout: no width / max-width on the root — parent layout in App.tsx
+ * decides the column width.
+ */
+
+// Filter shown in the system Open dialog. Backend (ffmpeg) accepts
+// more than this; the list is purely UX hint for the picker.
+const ACCEPT_EXTENSIONS = [
+  'mp3',
+  'm4a',
+  'wav',
+  'mp4',
+  'mov',
+  'mkv',
+  'webm',
+  'aac',
+  'caf',
+  'flac',
+  'ogg',
+  'opus',
+];
+
+type StateToken =
+  | 'pending'
+  | 'neutral'
+  | 'info'
+  | 'warning'
+  | 'success'
+  | 'danger';
+
+interface StateMeta {
+  label: string;
+  token: StateToken;
+}
+
+// `created` is intentionally absent: it's a sub-second transient
+// between POST /jobs and the backend's transition to
+// awaiting_confirmation/queued. Created rows are filtered out before
+// reaching JobRow, so this map is keyed on the remaining states only.
+const STATE_META: Record<Exclude<JobState, 'created'>, StateMeta> = {
+  awaiting_confirmation: { label: 'Ожидает подтверждения', token: 'pending' },
+  queued: { label: 'В очереди', token: 'neutral' },
+  preprocessing: { label: 'Подготовка', token: 'info' },
+  transcribing: { label: 'Транскрибация', token: 'warning' },
+  diarization: { label: 'Диаризация', token: 'warning' },
+  post_processing: { label: 'Постобработка', token: 'info' },
+  exporting: { label: 'Экспорт', token: 'info' },
+  completed: { label: 'Готово', token: 'success' },
+  failed: { label: 'Ошибка', token: 'danger' },
+};
+
+// Backend returns 409 on DELETE /jobs/{id} for active states. Only
+// terminal states show the × control. awaiting_confirmation is
+// cancelled via ConfirmationCard's "Отмена" button instead.
+const DELETABLE_STATES: ReadonlySet<JobState> = new Set<JobState>([
+  'completed',
+  'failed',
+]);
+
+function scenarioLabel(s: DetectedScenario | null): string {
+  switch (s) {
+    case 'online':
+      return 'онлайн-встреча';
+    case 'in_person':
+      return 'очная встреча';
+    case 'uploaded_mono':
+      return 'загружен моно файл';
+    case 'uploaded_stereo':
+      return 'загружен стерео файл';
+    case null:
+      return '';
+  }
+}
+
+export function FileQueue() {
+  const {
+    jobs,
+    selectedJobId,
+    dropErrors,
+    addFiles,
+    selectJob,
+    deleteJob,
+    dismissDropErrors,
+  } = useQueueStore();
+
+  // dragenter/dragleave fire for every descendant; a depth counter
+  // is the only reliable way to know when the cursor truly left the
+  // drop zone.
+  const [dragDepth, setDragDepth] = useState(0);
+
+  // UI-side validation errors (files with no on-disk path: blobs,
+  // browser-sourced drags). Backend-side errors live in store.dropErrors;
+  // FileQueue merges both for display. Cleared together via dismiss.
+  const [localDropErrors, setLocalDropErrors] = useState<DropError[]>([]);
+
+  // Without this, dropping a file *outside* the drop zone makes
+  // Electron navigate the window to file://… . preventDefault on
+  // both dragover and drop at the document level neutralizes the
+  // browser default for the whole window; the local handlers on the
+  // drop zone still run because they preventDefault before bubbling
+  // reaches document.
+  useEffect(() => {
+    const swallow = (e: Event): void => e.preventDefault();
+    document.addEventListener('dragover', swallow);
+    document.addEventListener('drop', swallow);
+    return () => {
+      document.removeEventListener('dragover', swallow);
+      document.removeEventListener('drop', swallow);
+    };
+  }, []);
+
+  const handleDragEnter = (e: DragEvent<HTMLDivElement>): void => {
+    e.preventDefault();
+    setDragDepth(d => d + 1);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>): void => {
+    e.preventDefault();
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>): void => {
+    e.preventDefault();
+    setDragDepth(d => Math.max(0, d - 1));
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>): void => {
+    e.preventDefault();
+    // Always reset to 0 — a fast drag in/out series can leave the
+    // counter at a stale positive value otherwise.
+    setDragDepth(0);
+
+    const files = Array.from(e.dataTransfer.files);
+    const validPaths: string[] = [];
+    const emptyPathErrors: DropError[] = [];
+
+    for (const file of files) {
+      const path = window.api.getDroppedFilePath(file);
+      if (path === '') {
+        emptyPathErrors.push({
+          filePath: file.name || '(без имени)',
+          message: 'у файла нет пути на диске',
+        });
+      } else {
+        validPaths.push(path);
+      }
+    }
+
+    // Clear stale errors from the previous attempt at the start of
+    // every drop. addFiles will repopulate store.dropErrors with
+    // backend failures from THIS drop only.
+    dismissDropErrors();
+    setLocalDropErrors(emptyPathErrors);
+
+    if (validPaths.length > 0) {
+      void addFiles(validPaths);
+    }
+  };
+
+  const handleBrowse = async (): Promise<void> => {
+    const result = await window.api.showOpenDialog({
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Аудио и видео', extensions: ACCEPT_EXTENSIONS }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return;
+    dismissDropErrors();
+    setLocalDropErrors([]);
+    await addFiles(result.filePaths);
+  };
+
+  const handleDismissErrors = (): void => {
+    dismissDropErrors();
+    setLocalDropErrors([]);
+  };
+
+  const visibleJobs = jobs.filter(j => j.state !== 'created');
+  const combinedErrors: DropError[] = [...dropErrors, ...localDropErrors];
+  const dropActive = dragDepth > 0;
+
+  return (
+    <section className="file-queue" aria-label="Очередь файлов">
+      <div
+        className={
+          dropActive
+            ? 'file-queue__dropzone file-queue__dropzone--active'
+            : 'file-queue__dropzone'
+        }
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        <div className="file-queue__dropzone-primary">
+          {dropActive ? 'Отпустите, чтобы добавить' : 'Перетащите файлы сюда'}
+        </div>
+        <div className="file-queue__dropzone-or">или</div>
+        <button
+          type="button"
+          className="file-queue__browse-button"
+          onClick={() => void handleBrowse()}
+        >
+          Выбрать…
+        </button>
+        <div className="file-queue__dropzone-hint">
+          mp3, m4a, wav, mp4, mov, mkv, …
+        </div>
+      </div>
+
+      {combinedErrors.length > 0 && (
+        <div className="file-queue__errors" role="alert">
+          <div className="file-queue__errors-header">
+            <span>Не удалось добавить:</span>
+            <button
+              type="button"
+              className="file-queue__errors-dismiss"
+              onClick={handleDismissErrors}
+              aria-label="Закрыть"
+              title="Закрыть"
+            >
+              ×
+            </button>
+          </div>
+          <ul className="file-queue__errors-list">
+            {combinedErrors.map((err, idx) => (
+              <li
+                key={`${err.filePath}-${idx}`}
+                className="file-queue__errors-item"
+              >
+                <span
+                  className="file-queue__errors-path"
+                  title={err.filePath}
+                >
+                  {err.filePath}
+                </span>
+                {' — '}
+                <span className="file-queue__errors-msg">{err.message}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className="file-queue__list-header">Очередь</div>
+      {visibleJobs.length === 0 ? (
+        <div className="file-queue__empty">Пока пусто</div>
+      ) : (
+        <ul className="file-queue__list" role="list">
+          {visibleJobs.map(job => (
+            <JobRow
+              key={job.job_id}
+              job={job}
+              selected={selectedJobId === job.job_id}
+              onSelect={() => selectJob(job.job_id)}
+              onDelete={() => void deleteJob(job.job_id)}
+            />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+interface JobRowProps {
+  job: JobSummary;
+  selected: boolean;
+  onSelect: () => void;
+  onDelete: () => void;
+}
+
+function JobRow({ job, selected, onSelect, onDelete }: JobRowProps) {
+  // `created` is filtered out upstream — narrowing here is safe.
+  const meta = STATE_META[job.state as Exclude<JobState, 'created'>];
+  const canDelete = DELETABLE_STATES.has(job.state);
+  const scenario = scenarioLabel(job.detected_scenario);
+
+  const failureLine =
+    job.state === 'failed'
+      ? job.error_message ??
+        (job.failure_reason
+          ? `сбой: ${job.failure_reason}`
+          : 'причина неизвестна')
+      : null;
+  const metaText = failureLine ?? (scenario || null);
+
+  const handleKey = (e: KeyboardEvent<HTMLLIElement>): void => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onSelect();
+    }
+  };
+
+  const handleDeleteClick = (e: MouseEvent<HTMLButtonElement>): void => {
+    e.stopPropagation();
+    const ok = window.confirm(
+      `Удалить задачу «${job.original_filename}»? Транскрипт будет удалён безвозвратно.`,
+    );
+    if (ok) onDelete();
+  };
+
+  return (
+    <li
+      className={
+        selected
+          ? 'file-queue__row file-queue__row--selected'
+          : 'file-queue__row'
+      }
+      role="button"
+      tabIndex={0}
+      onClick={onSelect}
+      onKeyDown={handleKey}
+      aria-pressed={selected}
+    >
+      <div className="file-queue__row-main">
+        <span
+          className={`file-queue__dot file-queue__dot--${meta.token}`}
+          aria-hidden="true"
+        />
+        <span
+          className="file-queue__row-filename"
+          title={job.original_filename}
+        >
+          {job.original_filename}
+        </span>
+        <span
+          className={`file-queue__row-state file-queue__row-state--${meta.token}`}
+        >
+          {meta.label}
+        </span>
+        {canDelete ? (
+          <button
+            type="button"
+            className="file-queue__row-delete"
+            onClick={handleDeleteClick}
+            aria-label={`Удалить ${job.original_filename}`}
+            title="Удалить из очереди"
+          >
+            ×
+          </button>
+        ) : (
+          <span
+            className="file-queue__row-delete-placeholder"
+            aria-hidden="true"
+          />
+        )}
+      </div>
+      {metaText !== null && (
+        <div className="file-queue__row-meta">{metaText}</div>
+      )}
+    </li>
+  );
+}

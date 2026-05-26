@@ -51,7 +51,6 @@
 | `exporting` | `--color-info` | Экспорт |
 | `completed` | `--color-success` | Готово |
 | `failed` | `--color-danger` | Ошибка |
-| `cancelled` | `--color-text-muted` | Отменено |
 
 ## Spacing
 
