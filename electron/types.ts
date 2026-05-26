@@ -13,4 +13,6 @@ export const IPC_CHANNELS = {
   backendStatusChanged: 'backend:status:changed',
   shellOpenExternal: 'shell:open-external',
   shellOpenFolder: 'shell:open-folder',
+  dialogShowOpen: 'dialog:show-open',
+  dialogShowSave: 'dialog:show-save',
 } as const;

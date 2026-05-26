@@ -1,6 +1,7 @@
 import { app, BrowserWindow } from 'electron';
 import * as path from 'node:path';
 import { BackendSupervisor } from './backend-supervisor';
+import { registerDialogHandlers } from './ipc/dialogs';
 import { registerIpcHandlers } from './ipc/health';
 import { IPC_CHANNELS } from './types';
 import type { BackendStatus } from './types';
@@ -83,6 +84,7 @@ async function createWindow(): Promise<void> {
 
 app.whenReady().then(async () => {
   registerIpcHandlers(supervisor);
+  registerDialogHandlers(() => mainWindow);
   void supervisor.start();
   await createWindow();
 
