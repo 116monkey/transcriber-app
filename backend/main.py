@@ -11,6 +11,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import FastAPI  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 
 from backend.api.diagnostics import router as diagnostics_router  # noqa: E402
 from backend.api.export import router as export_router  # noqa: E402
@@ -50,6 +51,16 @@ def create_app() -> FastAPI:
     capabilities = run_capability_probe(phantom_result)
 
     app = FastAPI(title="TranscriberApp Backend", version=APP_VERSION)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ],
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type"],
+    )
     app.state.capabilities = capabilities
     app.state.phantom_cleanup = phantom_result
     ffmpeg_path = (capabilities.get("tools") or {}).get("ffmpeg_path")
