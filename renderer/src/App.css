@@ -1,0 +1,157 @@
+/* App shell — sized to viewport so nested overflow regions can scroll
+   independently. Background and text colors come from tokens, which
+   flip via prefers-color-scheme in tokens.css. */
+.app-shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-family);
+  font-size: var(--font-size-md);
+}
+
+/* ── Header ────────────────────────────────────────────────────── */
+
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+/* ── Status badge ──────────────────────────────────────────────── */
+
+.app-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.app-status__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-on-accent);
+}
+
+.app-status__badge--starting,
+.app-status__badge--warming {
+  background-color: var(--color-neutral);
+}
+
+.app-status__badge--healthy {
+  background-color: var(--color-success);
+}
+
+.app-status__badge--failed {
+  background-color: var(--color-danger);
+}
+
+.app-status__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--color-text-on-accent);
+  opacity: 0.85;
+}
+
+.app-status__error {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-status__retry {
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.app-status__retry:hover {
+  background: var(--color-surface-elev);
+}
+
+.app-status__retry:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* ── Main ──────────────────────────────────────────────────────── */
+
+.app-main {
+  flex: 1;
+  padding: var(--space-5) var(--space-6);
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ── Workspace (healthy state) ────────────────────────────────── */
+
+/* min-height: 0 on the grid and both columns is mandatory; without it
+   grid children take their intrinsic content height and overflow: auto
+   on the columns silently does nothing. */
+.workspace {
+  display: grid;
+  grid-template-columns: 360px 1fr;
+  gap: var(--space-5);
+  height: 100%;
+  min-height: 0;
+}
+
+.workspace__left {
+  overflow: auto;
+  min-height: 0;
+}
+
+.workspace__right {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  overflow: auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ── Backend gate (non-healthy state) ─────────────────────────── */
+
+.app-gate {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.app-gate__message {
+  font-size: var(--font-size-lg);
+}
+
+.app-gate__detail {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-disabled);
+  max-width: 480px;
+  text-align: center;
+}

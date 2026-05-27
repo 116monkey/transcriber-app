@@ -1,64 +1,39 @@
 import { AppStoreProvider, useAppStore } from './store/appStore';
+import { QueueStoreProvider } from './store/queueStore';
+import { ConfirmationCard } from './components/ConfirmationCard';
+import { FileQueue } from './components/FileQueue';
+import { TranscriptView } from './components/TranscriptView';
 import type { BackendState } from './types/window-api';
+import './App.css';
 
-const BADGE_COLOR: Record<BackendState, string> = {
-  starting: '#888888',
-  warming: '#888888',
-  healthy: '#3aa676',
-  failed: '#cc4b4b',
+const STATE_LABEL: Record<BackendState, string> = {
+  starting: 'запуск',
+  warming: 'прогрев',
+  healthy: 'работает',
+  failed: 'ошибка',
 };
 
 function StatusBadge() {
   const { backend, retry } = useAppStore();
-  const color = BADGE_COLOR[backend.state];
 
   const onRetry = (): void => {
     void retry();
   };
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: '4px 10px',
-          borderRadius: 999,
-          fontSize: 12,
-          color: '#fff',
-          backgroundColor: color,
-        }}
-      >
-        <span
-          style={{
-            width: 6,
-            height: 6,
-            borderRadius: '50%',
-            backgroundColor: '#fff',
-            opacity: 0.85,
-          }}
-        />
-        backend: {backend.state}
+    <div className="app-status">
+      <span className={`app-status__badge app-status__badge--${backend.state}`}>
+        <span className="app-status__dot" aria-hidden="true" />
+        {STATE_LABEL[backend.state]}
       </span>
       {backend.state === 'failed' && (
         <>
-          {backend.last_error && (
-            <span style={{ fontSize: 11, color: '#999' }}>{backend.last_error}</span>
+          {backend.last_error !== null && (
+            <span className="app-status__error" title={backend.last_error}>
+              {backend.last_error}
+            </span>
           )}
-          <button
-            type="button"
-            onClick={onRetry}
-            style={{
-              padding: '4px 12px',
-              fontSize: 12,
-              borderRadius: 4,
-              border: '1px solid #888',
-              background: '#2a2a2a',
-              color: '#fff',
-              cursor: 'pointer',
-            }}
-          >
+          <button type="button" className="app-status__retry" onClick={onRetry}>
             Retry
           </button>
         </>
@@ -67,43 +42,53 @@ function StatusBadge() {
   );
 }
 
-function AppShell() {
+function BackendGate() {
+  const { backend } = useAppStore();
+
+  const message =
+    backend.state === 'starting'
+      ? 'Запуск бэкенда…'
+      : backend.state === 'warming'
+        ? 'Прогрев бэкенда…'
+        : 'Бэкенд недоступен.';
+
+  const detail =
+    backend.state === 'failed' && backend.last_error !== null
+      ? backend.last_error
+      : null;
+
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        background: '#1e1e1e',
-        color: '#eaeaea',
-        fontFamily:
-          '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-        padding: '24px 32px',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 32,
-        boxSizing: 'border-box',
-      }}
-    >
-      <header
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-        }}
-      >
-        <h1 style={{ fontSize: 18, margin: 0, fontWeight: 600 }}>TranscriberApp</h1>
+    <div className="app-gate" role="status">
+      <div className="app-gate__message">{message}</div>
+      {detail !== null && <div className="app-gate__detail">{detail}</div>}
+    </div>
+  );
+}
+
+function AppShell() {
+  const { backend } = useAppStore();
+  const isHealthy = backend.state === 'healthy';
+
+  return (
+    <div className="app-shell">
+      <header className="app-header">
+        <h1>TranscriberApp</h1>
         <StatusBadge />
       </header>
-      <main
-        style={{
-          flex: 1,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          color: '#666',
-          fontSize: 14,
-        }}
-      >
-        UI коминг в Phase 6
+      <main className="app-main">
+        {isHealthy ? (
+          <div className="workspace">
+            <aside className="workspace__left">
+              <FileQueue />
+            </aside>
+            <section className="workspace__right">
+              <ConfirmationCard />
+              <TranscriptView />
+            </section>
+          </div>
+        ) : (
+          <BackendGate />
+        )}
       </main>
     </div>
   );
@@ -112,7 +97,9 @@ function AppShell() {
 export default function App() {
   return (
     <AppStoreProvider>
-      <AppShell />
+      <QueueStoreProvider>
+        <AppShell />
+      </QueueStoreProvider>
     </AppStoreProvider>
   );
 }
