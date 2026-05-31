@@ -249,10 +249,17 @@ export interface NetworkCapabilities {
   modelscope_reachable: boolean;
 }
 
+export interface PathsCapabilities {
+  models_dir: string;
+  logs_dir: string;
+  transcripts_dir: string;
+}
+
 export interface Capabilities {
   os: OsCapabilities;
   audio: AudioCapabilities;
   asr: AsrCapabilities;
   tools: ToolsCapabilities;
   network: NetworkCapabilities;
+  paths: PathsCapabilities;
 }
