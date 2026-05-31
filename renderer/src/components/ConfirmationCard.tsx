@@ -8,9 +8,10 @@ import './ConfirmationCard.css';
  * Confirmation card for jobs in `awaiting_confirmation` state. Collects
  * per-batch transcription parameters and confirms the whole batch via
  * confirmPending. Smart component: reads useAwaitingJobs() and the store
- * directly; returns null when there are no awaiting jobs. Mounting on
- * an empty→non-empty awaiting transition doubles as a free state reset
- * between batches.
+ * directly; returns null when there are no awaiting jobs. The card stays
+ * mounted across batches (its parent never unmounts it), so form state
+ * must be reset explicitly in success branches of confirm/cancel —
+ * useState values would otherwise leak into the next batch.
  */
 
 // Scenarios that have an L/R channel split, i.e. where the
@@ -93,6 +94,17 @@ export function ConfirmationCard() {
 
   const titleId = useId();
 
+  // Restore defaults for the next batch. Called only on success;
+  // on failure we keep the user's choices so they can retry without
+  // re-entering them.
+  const resetForm = (): void => {
+    setSubmitting(false);
+    setDiarizationEnabled(false);
+    setNSpeakers('auto');
+    setWasNotAlone(false);
+    setError(null);
+  };
+
   if (jobs.length === 0) return null;
 
   const isBulk = jobs.length > 1;
@@ -114,7 +126,7 @@ export function ConfirmationCard() {
           user_was_not_alone_in_room: showWasNotAlone ? wasNotAlone : false,
         },
       );
-      // On success the awaiting list empties → component unmounts. No reset.
+      resetForm();
     } catch (e) {
       setError(describeError(e));
       setSubmitting(false);
@@ -126,7 +138,7 @@ export function ConfirmationCard() {
     setError(null);
     try {
       await cancelPending(jobs.map(j => j.job_id));
-      // On success awaiting list empties → component unmounts.
+      resetForm();
     } catch (e) {
       // cancelPending should never throw per current contract
       // (wraps Promise.allSettled), but guard against future regressions.
