@@ -8,16 +8,19 @@ import socket
 import subprocess
 from typing import Any
 
+from ..asr.model_policy import HF_HUB_CACHE
 from ..capture.aggregate_cleanup import get_default_output_device_name
 from .config import (
     ASR_ENGINE,
     HF_CACHE_MODEL_DIR,
+    LOGS_DIR,
     MIN_MACOS_FOR_PROCESS_TAP,
     MODEL_NAME,
     NETWORK_PROBE_HOSTS,
     NETWORK_PROBE_TIMEOUT_SECONDS,
 )
 from .logging_setup import get_logger, log_event
+from .storage import EXPORTS_DIR
 
 logger = get_logger("core.capability_probe")
 
@@ -194,6 +197,11 @@ def run_capability_probe(phantom_cleanup_result: dict | None = None) -> dict[str
         "network": {
             "huggingface_reachable": network.get("huggingface_reachable", False),
             "modelscope_reachable": network.get("modelscope_reachable", False),
+        },
+        "paths": {
+            "models_dir": str(HF_HUB_CACHE),
+            "logs_dir": str(LOGS_DIR),
+            "transcripts_dir": str(EXPORTS_DIR),
         },
     }
 
