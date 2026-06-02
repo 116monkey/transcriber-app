@@ -20,6 +20,8 @@ LOGS_DIR = APP_SUPPORT_DIR / "logs"
 BACKEND_LOG_PATH = LOGS_DIR / "backend.log"
 TAP_TRACE_LOG_PATH = LOGS_DIR / "tap_trace.log"
 
+DIAGNOSTIC_LOG_TAIL_BYTES = 5 * 1024 * 1024
+
 HF_CACHE_MODEL_DIR = (
     Path.home()
     / ".cache"
