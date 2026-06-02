@@ -6,6 +6,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Mapping, TextIO
 
+from ..core.app_settings import get_current as _get_current_app_settings
 from ..core.config import TAP_TRACE_LOG_PATH, ensure_dirs
 
 _TRACE_ENV_VAR = "TAP_TRACE"
@@ -14,7 +15,13 @@ _file: TextIO | None = None
 
 
 def is_tap_trace_enabled() -> bool:
-    return os.environ.get(_TRACE_ENV_VAR, "") == "1"
+    env = os.environ.get(_TRACE_ENV_VAR, "")
+    if env != "":
+        return env == "1"
+    snapshot = _get_current_app_settings()
+    if snapshot is None:
+        return False
+    return snapshot.debug_tap_trace
 
 
 def _ensure_file() -> TextIO | None:
