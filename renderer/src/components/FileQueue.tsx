@@ -53,6 +53,7 @@ export function FileQueue() {
     addFiles,
     selectJob,
     deleteJob,
+    clearCompleted,
     dismissDropErrors,
   } = useQueueStore();
 
@@ -148,6 +149,19 @@ export function FileQueue() {
   const visibleJobs = jobs.filter(j => j.state !== 'created');
   const combinedErrors: DropError[] = [...dropErrors, ...localDropErrors];
   const dropActive = dragDepth > 0;
+  const hasTerminal = jobs.some(
+    j => j.state === 'completed' || j.state === 'failed',
+  );
+
+  const handleClearCompleted = (): void => {
+    // Mirrors the per-row delete confirm (JobRow.handleDeleteClick) —
+    // clearing a completed job purges its transcript on the backend
+    // just like a single delete.
+    const ok = window.confirm(
+      'Удалить все завершённые и неудачные задачи? Транскрипты будут удалены безвозвратно.',
+    );
+    if (ok) void clearCompleted();
+  };
 
   return (
     <section className="file-queue" aria-label="Очередь файлов">
@@ -212,7 +226,19 @@ export function FileQueue() {
         </div>
       )}
 
-      <div className="file-queue__list-header">Очередь</div>
+      <div className="file-queue__list-header">
+        <span>Очередь</span>
+        {hasTerminal && (
+          <button
+            type="button"
+            className="file-queue__clear-completed"
+            onClick={handleClearCompleted}
+            title="Удалить из очереди все завершённые и неудачные задачи"
+          >
+            Очистить завершённые
+          </button>
+        )}
+      </div>
       {visibleJobs.length === 0 ? (
         <div className="file-queue__empty">Пока пусто</div>
       ) : (

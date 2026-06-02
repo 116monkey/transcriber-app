@@ -67,6 +67,7 @@ const INITIAL_STATE: Readonly<State> = Object.freeze({
 
 type Action =
   | { type: 'jobs/set'; payload: JobSummary[] }
+  | { type: 'jobs/clearCompleted' }
   | { type: 'select'; payload: string | null }
   | { type: 'transcript/set'; payload: { jobId: string; transcript: TranscriptDocument } }
   | {
@@ -125,6 +126,35 @@ function reducer(state: State, action: Action): State {
       return { ...state, jobs: newJobs, selectedJobId, transcripts };
     }
 
+    case 'jobs/clearCompleted': {
+      // Optimistic local drop of terminal jobs; the public clearCompleted()
+      // wrapper follows up with backend.deleteJob() calls and a refreshNow()
+      // so the next 'jobs/set' converges to backend truth.
+      const remaining = state.jobs.filter(
+        j => j.state !== 'completed' && j.state !== 'failed',
+      );
+      if (remaining.length === state.jobs.length) return state;
+
+      const liveIds = new Set(remaining.map(j => j.job_id));
+      const selectedJobId =
+        state.selectedJobId && liveIds.has(state.selectedJobId)
+          ? state.selectedJobId
+          : null;
+
+      let transcripts = state.transcripts;
+      const cachedIds = Object.keys(transcripts);
+      const hasStale = cachedIds.some(id => !liveIds.has(id));
+      if (hasStale) {
+        const next: Record<string, TranscriptDocument> = {};
+        for (const id of cachedIds) {
+          if (liveIds.has(id)) next[id] = transcripts[id];
+        }
+        transcripts = next;
+      }
+
+      return { ...state, jobs: remaining, selectedJobId, transcripts };
+    }
+
     case 'select': {
       if (state.selectedJobId === action.payload) return state;
       return { ...state, selectedJobId: action.payload };
@@ -171,6 +201,7 @@ export interface QueueStoreValue {
   confirmPending(jobIds: string[], params: ConfirmParams): Promise<void>;
   cancelPending(jobIds: string[]): Promise<void>;
   deleteJob(jobId: string): Promise<void>;
+  clearCompleted(): Promise<void>;
   selectJob(jobId: string | null): void;
   loadTranscript(jobId: string): Promise<void>;
   renameSpeaker(jobId: string, speakerId: string, displayName: string): Promise<void>;
@@ -277,6 +308,17 @@ export function QueueStoreProvider({ children }: { children: ReactNode }) {
     [refreshNow],
   );
 
+  const clearCompleted = useCallback(async (): Promise<void> => {
+    const ids = stateRef.current.jobs
+      .filter(j => j.state === 'completed' || j.state === 'failed')
+      .map(j => j.job_id);
+    if (ids.length === 0) return;
+    dispatch({ type: 'jobs/clearCompleted' });
+    await Promise.allSettled(ids.map(id => backend.deleteJob(id)));
+    if (!isMountedRef.current) return;
+    await refreshNow();
+  }, [refreshNow]);
+
   const selectJob = useCallback((jobId: string | null): void => {
     dispatch({ type: 'select', payload: jobId });
   }, []);
@@ -349,6 +391,7 @@ export function QueueStoreProvider({ children }: { children: ReactNode }) {
       confirmPending,
       cancelPending,
       deleteJob,
+      clearCompleted,
       selectJob,
       loadTranscript,
       renameSpeaker,
@@ -361,6 +404,7 @@ export function QueueStoreProvider({ children }: { children: ReactNode }) {
       confirmPending,
       cancelPending,
       deleteJob,
+      clearCompleted,
       selectJob,
       loadTranscript,
       renameSpeaker,
