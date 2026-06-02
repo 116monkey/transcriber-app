@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import os
-import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -11,6 +9,7 @@ from pydantic import BaseModel, Field
 from ..asr.markdown_export import render_markdown
 from ..asr.transcript_schema import TranscriptDocument, load_transcript
 from ..core import storage
+from ..core.atomic_io import atomic_write_text
 from ..core.queue_manager import QueueManager
 
 router = APIRouter()
@@ -43,30 +42,6 @@ def _resolve_transcript_file(manager: QueueManager, job_id: str) -> Path:
     if not transcript_file.exists():
         raise HTTPException(status_code=404, detail="transcript_not_found")
     return transcript_file
-
-
-def _atomic_write_text(path: Path, content: str) -> int:
-    """Same atomic-write pattern as transcript_schema.save_transcript:
-    write encoded bytes to a tempfile in the target's parent directory,
-    then os.replace to the final name. Returns UTF-8 byte length actually
-    persisted. Caller is responsible for ensuring path.parent exists."""
-    encoded = content.encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=path.name + ".",
-        suffix=".tmp",
-        dir=str(path.parent),
-    )
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(encoded)
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except FileNotFoundError:
-            pass
-        raise
-    return len(encoded)
 
 
 @router.get(
@@ -121,7 +96,7 @@ async def save_markdown(
         )
 
     try:
-        bytes_written = _atomic_write_text(target, content)
+        bytes_written = atomic_write_text(target, content)
     except OSError as exc:
         raise HTTPException(
             status_code=500,
