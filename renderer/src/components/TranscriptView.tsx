@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
-import { backend, BackendError } from '../api/backendClient';
+import { backend } from '../api/backendClient';
 import { useQueueStore, useSelectedJob } from '../store/queueStore';
+import { describeError, scenarioLabel, stateLabel } from '../lib/jobLabels';
 import { SpeakerLabel } from './SpeakerLabel';
 import type {
-  DetectedScenario,
-  JobState,
   JobSummary,
   Segment,
   TranscriptDocument,
@@ -24,58 +23,6 @@ import './TranscriptView.css';
  * Rename promises are passed straight to SpeakerLabel, which handles
  * its own try/catch and saving UI (SpeakerLabel.tsx:115-122).
  */
-
-// DRY-долг: дубликат scenarioLabel из ConfirmationCard.tsx, FileQueue.tsx.
-// Вынести в renderer/src/lib/ в Phase 6b/6c вместе с другими label-утилками.
-function scenarioLabel(s: DetectedScenario | null): string {
-  switch (s) {
-    case 'online':
-      return 'онлайн-встреча';
-    case 'in_person':
-      return 'очная встреча';
-    case 'uploaded_mono':
-      return 'загружен моно файл';
-    case 'uploaded_stereo':
-      return 'загружен стерео файл';
-    case null:
-      return '';
-  }
-}
-
-// DRY-долг: повторяет ярлыки из FileQueue.tsx STATE_META.
-// Вынести в renderer/src/lib/ в Phase 6b/6c.
-function stateLabel(state: JobState): string {
-  switch (state) {
-    case 'created':
-      return 'Создаётся';
-    case 'awaiting_confirmation':
-      return 'Ожидает подтверждения';
-    case 'queued':
-      return 'В очереди';
-    case 'preprocessing':
-      return 'Подготовка';
-    case 'transcribing':
-      return 'Транскрибация';
-    case 'diarization':
-      return 'Диаризация';
-    case 'post_processing':
-      return 'Постобработка';
-    case 'exporting':
-      return 'Экспорт';
-    case 'completed':
-      return 'Готово';
-    case 'failed':
-      return 'Ошибка';
-  }
-}
-
-// DRY-долг: дубликат из ConfirmationCard.tsx.
-// Вынести в renderer/src/lib/ в Phase 6b/6c.
-function describeError(e: unknown): string {
-  if (e instanceof BackendError) return e.message;
-  if (e instanceof Error) return e.message;
-  return String(e);
-}
 
 function pad2(n: number): string {
   return n.toString().padStart(2, '0');

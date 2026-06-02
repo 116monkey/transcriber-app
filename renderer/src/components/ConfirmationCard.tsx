@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { useAwaitingJobs, useQueueStore } from '../store/queueStore';
-import { BackendError } from '../api/backendClient';
+import { describeError, scenarioLabel } from '../lib/jobLabels';
 import type { DetectedScenario, JobSummary } from '../types/backend';
 import './ConfirmationCard.css';
 
@@ -45,21 +45,6 @@ function nSpeakersToHint(choice: NSpeakersChoice): number | null {
   }
 }
 
-function scenarioLabel(s: DetectedScenario | null): string {
-  switch (s) {
-    case 'online':
-      return 'онлайн-встреча';
-    case 'in_person':
-      return 'очная встреча';
-    case 'uploaded_mono':
-      return 'загружен моно файл';
-    case 'uploaded_stereo':
-      return 'загружен стерео файл';
-    case null:
-      return 'тип не определён';
-  }
-}
-
 function pluralFiles(n: number): string {
   const mod100 = n % 100;
   if (mod100 >= 11 && mod100 <= 14) return 'файлов';
@@ -69,17 +54,14 @@ function pluralFiles(n: number): string {
   return 'файлов';
 }
 
-function describeError(e: unknown): string {
-  if (e instanceof BackendError) return e.message;
-  if (e instanceof Error) return e.message;
-  return String(e);
-}
-
 function describeTypeLine(jobs: JobSummary[]): string {
-  if (jobs.length === 1) return scenarioLabel(jobs[0].detected_scenario);
+  if (jobs.length === 1)
+    return scenarioLabel(jobs[0].detected_scenario, 'тип не определён');
   const first = jobs[0].detected_scenario;
   const allSame = jobs.every(j => j.detected_scenario === first);
-  return allSame ? scenarioLabel(first) : 'разные типы файлов';
+  return allSame
+    ? scenarioLabel(first, 'тип не определён')
+    : 'разные типы файлов';
 }
 
 export function ConfirmationCard() {

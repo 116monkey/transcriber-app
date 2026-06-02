@@ -6,7 +6,8 @@ import {
   type MouseEvent,
 } from 'react';
 import { useQueueStore, type DropError } from '../store/queueStore';
-import type { DetectedScenario, JobState, JobSummary } from '../types/backend';
+import { STATE_META, scenarioLabel } from '../lib/jobLabels';
+import type { JobState, JobSummary } from '../types/backend';
 import './FileQueue.css';
 
 /**
@@ -36,35 +37,6 @@ const ACCEPT_EXTENSIONS = [
   'opus',
 ];
 
-type StateToken =
-  | 'pending'
-  | 'neutral'
-  | 'info'
-  | 'warning'
-  | 'success'
-  | 'danger';
-
-interface StateMeta {
-  label: string;
-  token: StateToken;
-}
-
-// `created` is intentionally absent: it's a sub-second transient
-// between POST /jobs and the backend's transition to
-// awaiting_confirmation/queued. Created rows are filtered out before
-// reaching JobRow, so this map is keyed on the remaining states only.
-const STATE_META: Record<Exclude<JobState, 'created'>, StateMeta> = {
-  awaiting_confirmation: { label: 'Ожидает подтверждения', token: 'pending' },
-  queued: { label: 'В очереди', token: 'neutral' },
-  preprocessing: { label: 'Подготовка', token: 'info' },
-  transcribing: { label: 'Транскрибация', token: 'warning' },
-  diarization: { label: 'Диаризация', token: 'warning' },
-  post_processing: { label: 'Постобработка', token: 'info' },
-  exporting: { label: 'Экспорт', token: 'info' },
-  completed: { label: 'Готово', token: 'success' },
-  failed: { label: 'Ошибка', token: 'danger' },
-};
-
 // Backend returns 409 on DELETE /jobs/{id} for active states. Only
 // terminal states show the × control. awaiting_confirmation is
 // cancelled via ConfirmationCard's "Отмена" button instead.
@@ -72,21 +44,6 @@ const DELETABLE_STATES: ReadonlySet<JobState> = new Set<JobState>([
   'completed',
   'failed',
 ]);
-
-function scenarioLabel(s: DetectedScenario | null): string {
-  switch (s) {
-    case 'online':
-      return 'онлайн-встреча';
-    case 'in_person':
-      return 'очная встреча';
-    case 'uploaded_mono':
-      return 'загружен моно файл';
-    case 'uploaded_stereo':
-      return 'загружен стерео файл';
-    case null:
-      return '';
-  }
-}
 
 export function FileQueue() {
   const {
