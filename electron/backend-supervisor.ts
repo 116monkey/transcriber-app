@@ -13,7 +13,6 @@ const MAX_AUTO_RETRIES = 1;
 
 export interface BackendSupervisorOptions {
   projectRoot: string;
-  tapTrace?: boolean;
   pythonPathOverride?: string;
 }
 
@@ -27,7 +26,6 @@ export interface BackendSupervisor {
 
 export class BackendSupervisor extends EventEmitter {
   private readonly projectRoot: string;
-  private readonly tapTrace: boolean;
   private readonly pythonPathOverride: string | undefined;
 
   private state: BackendState = 'starting';
@@ -47,7 +45,6 @@ export class BackendSupervisor extends EventEmitter {
   constructor(options: BackendSupervisorOptions) {
     super();
     this.projectRoot = options.projectRoot;
-    this.tapTrace = options.tapTrace ?? false;
     this.pythonPathOverride = options.pythonPathOverride;
   }
 
@@ -127,7 +124,6 @@ export class BackendSupervisor extends EventEmitter {
       cwd: this.projectRoot,
       env: {
         ...process.env,
-        TAP_TRACE: this.tapTrace ? '1' : '0',
         PYTHONUNBUFFERED: '1',
       },
       stdio: ['ignore', 'pipe', 'pipe'],

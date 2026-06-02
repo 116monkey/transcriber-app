@@ -14,7 +14,6 @@ const projectRoot = path.resolve(__dirname, '..', '..');
 
 const supervisor = new BackendSupervisor({
   projectRoot,
-  tapTrace: process.env.TAP_TRACE === '1',
   pythonPathOverride: process.env.TRANSCRIBER_PYTHON,
 });
 
