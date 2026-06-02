@@ -1,24 +1,37 @@
-import { useCallback, type ChangeEvent, type JSX } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type JSX,
+} from 'react';
 import {
   useSettingsStore,
   type Language,
   type Preset,
 } from '../store/settingsStore';
 import { useCapabilities } from '../hooks/useCapabilities';
+import { settingsServer } from '../api/settingsServerClient';
+import type { DiagnosticBundleResponse } from '../types/backend';
 import './Settings.css';
 
 /**
- * Settings — local preferences panel.
+ * Settings — preferences panel mounted as the "Настройки" tab.
  *
- * State source: useSettingsStore (preset, language, exportFolder,
- * persisted to localStorage). Read-only paths come from useCapabilities
- * (single-shot GET /settings/capabilities).
+ * State sources:
+ *  - useSettingsStore — preset, language, exportFolder (localStorage)
+ *    AND debugTapTrace / serverLoaded / serverError (backend /settings).
+ *  - useCapabilities — single-shot GET /settings/capabilities for paths.
  *
  * Diarization is intentionally absent — it is a per-job decision,
  * configured in ConfirmationCard, never a global setting.
  *
- * Mount in App.tsx is wired in a later commit; this file owns no
- * routing decisions.
+ * The Diagnostics section toggles debug_tap_trace through the store
+ * (optimistic + revert) and triggers GET /diagnostics/bundle directly
+ * via settingsServer. Bundle result lives in component-local state — a
+ * one-shot action whose result is only meaningful while the panel is
+ * open.
  */
 
 const PRESET_LABEL: Record<Preset, string> = {
@@ -35,6 +48,25 @@ const LANGUAGE_LABEL: Record<Language, string> = {
 
 const PRESET_OPTIONS: Preset[] = ['fast', 'balanced', 'max_quality'];
 const LANGUAGE_OPTIONS: Language[] = ['auto', 'ru', 'en'];
+
+const COPIED_FEEDBACK_MS = 1500;
+
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatErr(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+function parentDir(absPath: string): string {
+  // macOS-POSIX. Backend always returns absolute paths; this collapses
+  // the trailing /<filename> to reveal the containing folder.
+  return absPath.replace(/\/[^/]+$/, '');
+}
 
 interface PathRowProps {
   label: string;
@@ -76,11 +108,93 @@ export function Settings(): JSX.Element {
     language,
     exportFolder,
     loaded,
+    debugTapTrace,
+    serverLoaded,
+    serverError,
     setPreset,
     setLanguage,
     setExportFolder,
+    setDebugTapTrace,
   } = useSettingsStore();
   const { caps, error: capsError } = useCapabilities();
+
+  const [bundleState, setBundleState] = useState<'idle' | 'building' | 'done' | 'error'>(
+    'idle',
+  );
+  const [bundleResult, setBundleResult] = useState<DiagnosticBundleResponse | null>(null);
+  const [bundleError, setBundleError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current !== null) {
+        clearTimeout(copyTimeoutRef.current);
+        copyTimeoutRef.current = null;
+      }
+    };
+  }, []);
+
+  const onTapTraceChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement>): void => {
+      void setDebugTapTrace(e.target.checked);
+    },
+    [setDebugTapTrace],
+  );
+
+  const onBuildBundle = useCallback(async (): Promise<void> => {
+    setBundleState('building');
+    setBundleError(null);
+    try {
+      const resp = await settingsServer.exportDiagnosticBundle();
+      setBundleResult(resp);
+      setBundleState('done');
+    } catch (e: unknown) {
+      setBundleError(formatErr(e));
+      setBundleState('error');
+    }
+  }, []);
+
+  const onOpenBundleFolder = useCallback((): void => {
+    if (bundleResult === null) return;
+    void window.api.openFolder(parentDir(bundleResult.path)).catch(err => {
+      console.warn('[Settings] openFolder failed', err);
+    });
+  }, [bundleResult]);
+
+  const onCopyBundlePath = useCallback((): void => {
+    if (bundleResult === null) return;
+    // navigator.clipboard is gated on secure-context. Available in dev
+    // (vite http://localhost) but may be undefined in packaged Electron
+    // (file://). Guard before access to avoid a synchronous TypeError,
+    // and wrap the call itself so a transition-time throw still no-ops.
+    const writeText = navigator.clipboard?.writeText?.bind(navigator.clipboard);
+    if (typeof writeText !== 'function') {
+      console.warn('[Settings] navigator.clipboard unavailable; copy skipped');
+      return;
+    }
+    let promise: Promise<void>;
+    try {
+      promise = writeText(bundleResult.path);
+    } catch (err) {
+      console.warn('[Settings] clipboard write threw', err);
+      return;
+    }
+    void promise
+      .then(() => {
+        setCopied(true);
+        if (copyTimeoutRef.current !== null) {
+          clearTimeout(copyTimeoutRef.current);
+        }
+        copyTimeoutRef.current = setTimeout(() => {
+          copyTimeoutRef.current = null;
+          setCopied(false);
+        }, COPIED_FEEDBACK_MS);
+      })
+      .catch(err => {
+        console.warn('[Settings] clipboard write failed', err);
+      });
+  }, [bundleResult]);
 
   const onPresetChange = useCallback(
     (e: ChangeEvent<HTMLSelectElement>): void => {
@@ -221,6 +335,92 @@ export function Settings(): JSX.Element {
           Включить её можно в окне подтверждения после загрузки файла или
           остановки записи.
         </div>
+      </div>
+
+      <div className="settings__section">
+        <h3 className="settings__section-title">Диагностика</h3>
+
+        {!serverLoaded && serverError !== null ? (
+          <p className="settings__error" role="status">
+            Не удалось получить настройки от backend.
+          </p>
+        ) : (
+          <>
+            <div className="settings__row">
+              <label
+                className="settings__label"
+                htmlFor="settings-tap-trace"
+              >
+                Подробные логи системного звука
+              </label>
+              <input
+                id="settings-tap-trace"
+                type="checkbox"
+                className="settings__checkbox"
+                checked={debugTapTrace ?? false}
+                disabled={!serverLoaded}
+                onChange={onTapTraceChange}
+              />
+            </div>
+            <p className="settings__hint">
+              Применяется сразу, без перезапуска. По умолчанию выключено.
+            </p>
+            {serverLoaded && serverError !== null && (
+              <p className="settings__error" role="status">
+                Не удалось сохранить настройку: {serverError}
+              </p>
+            )}
+          </>
+        )}
+
+        <div className="settings__row">
+          <span className="settings__label">Диагностический архив</span>
+          <button
+            type="button"
+            className="settings__button"
+            onClick={() => void onBuildBundle()}
+            disabled={bundleState === 'building'}
+          >
+            {bundleState === 'building'
+              ? 'Собираем…'
+              : 'Экспортировать диагностический архив'}
+          </button>
+        </div>
+
+        {bundleState === 'done' && bundleResult !== null && (
+          <div className="settings__diagnostic-result">
+            <div>
+              Файл: <code>{bundleResult.filename}</code>
+            </div>
+            <div>
+              Путь:{' '}
+              <code title={bundleResult.path}>{bundleResult.path}</code>
+            </div>
+            <div>Размер: {formatBytes(bundleResult.size_bytes)}</div>
+            <div className="settings__diagnostic-buttons">
+              <button
+                type="button"
+                className="settings__button"
+                onClick={onOpenBundleFolder}
+              >
+                Открыть папку
+              </button>
+              <button
+                type="button"
+                className="settings__button"
+                onClick={onCopyBundlePath}
+              >
+                {copied ? 'Скопировано' : 'Скопировать путь'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {bundleState === 'error' && (
+          <p className="settings__error" role="status">
+            Не удалось собрать архив: {bundleError}
+          </p>
+        )}
       </div>
     </section>
   );
