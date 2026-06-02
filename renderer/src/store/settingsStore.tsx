@@ -9,22 +9,26 @@ import {
   type ReactNode,
 } from 'react';
 import type { Preset } from '../api/modelsClient';
+import { settingsServer } from '../api/settingsServerClient';
+import { BackendError } from '../api/http';
+import type { AppSettings } from '../types/backend';
 
 export type { Preset } from '../api/modelsClient';
 export type Language = 'auto' | 'ru' | 'en';
 
 /**
- * Settings store — local UI preferences persisted to localStorage.
+ * Settings store — two independent slices behind one provider.
  *
- * Public actions: setPreset, setLanguage, setExportFolder.
+ *  - Local slice (preset, language, exportFolder, loaded): persisted to
+ *    localStorage with a 300 ms debounce.
+ *  - Server slice (debugTapTrace, serverLoaded, serverError): mirrors
+ *    backend GET/PATCH /settings via settingsServerClient. Mutations are
+ *    optimistic-with-revert; on failure the previous value is restored
+ *    and serverError is populated.
  *
- * Lifecycle: on mount the Provider reads PERSISTENCE_KEY once and
- * dispatches LOAD_SETTINGS (falling back to defaults on missing key or
- * malformed JSON). After load, every state change schedules a debounced
- * write 300 ms later — multiple rapid edits collapse to one write.
- *
- * No backend round-trips. Diarization is per-job, not a global setting,
- * and is intentionally absent here.
+ * Lifecycles are independent: localStorage read and backend fetch run
+ * in separate mount effects. Diarization is per-job, not a global
+ * setting, and is intentionally absent here.
  */
 
 const PERSISTENCE_KEY = 'transcriber.settings.v1';
@@ -35,6 +39,9 @@ interface State {
   language: Language;
   exportFolder: string;
   loaded: boolean;
+  debugTapTrace: boolean | null;
+  serverLoaded: boolean;
+  serverError: string | null;
 }
 
 interface PersistedShape {
@@ -48,13 +55,20 @@ const INITIAL_STATE: Readonly<State> = Object.freeze({
   language: 'auto' as Language,
   exportFolder: '',
   loaded: false,
+  debugTapTrace: null,
+  serverLoaded: false,
+  serverError: null,
 });
 
 type Action =
   | { type: 'LOAD_SETTINGS'; payload: PersistedShape }
   | { type: 'SET_PRESET'; payload: Preset }
   | { type: 'SET_LANGUAGE'; payload: Language }
-  | { type: 'SET_EXPORT_FOLDER'; payload: string };
+  | { type: 'SET_EXPORT_FOLDER'; payload: string }
+  | { type: 'LOAD_SERVER_SETTINGS_OK'; payload: AppSettings }
+  | { type: 'LOAD_SERVER_SETTINGS_FAIL'; payload: string }
+  | { type: 'SET_DEBUG_TAP_TRACE'; payload: boolean }
+  | { type: 'SET_SERVER_ERROR'; payload: string | null };
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
@@ -69,6 +83,7 @@ function reducer(state: State, action: Action): State {
         return state;
       }
       return {
+        ...state,
         preset: p.preset,
         language: p.language,
         exportFolder: p.exportFolder,
@@ -84,6 +99,33 @@ function reducer(state: State, action: Action): State {
     case 'SET_EXPORT_FOLDER':
       if (state.exportFolder === action.payload) return state;
       return { ...state, exportFolder: action.payload };
+    case 'LOAD_SERVER_SETTINGS_OK': {
+      const next = action.payload.debug_tap_trace;
+      if (
+        state.serverLoaded &&
+        state.debugTapTrace === next &&
+        state.serverError === null
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        debugTapTrace: next,
+        serverLoaded: true,
+        serverError: null,
+      };
+    }
+    case 'LOAD_SERVER_SETTINGS_FAIL':
+      if (!state.serverLoaded && state.serverError === action.payload) {
+        return state;
+      }
+      return { ...state, serverError: action.payload };
+    case 'SET_DEBUG_TAP_TRACE':
+      if (state.debugTapTrace === action.payload) return state;
+      return { ...state, debugTapTrace: action.payload };
+    case 'SET_SERVER_ERROR':
+      if (state.serverError === action.payload) return state;
+      return { ...state, serverError: action.payload };
   }
 }
 
@@ -146,15 +188,33 @@ export interface SettingsStoreValue {
   exportFolder: string;
   loaded: boolean;
 
+  debugTapTrace: boolean | null;
+  serverLoaded: boolean;
+  serverError: string | null;
+
   setPreset(preset: Preset): void;
   setLanguage(language: Language): void;
   setExportFolder(path: string): void;
+  setDebugTapTrace(next: boolean): Promise<void>;
+}
+
+function formatBackendError(e: unknown): string {
+  if (e instanceof BackendError) return e.message;
+  if (e instanceof Error) return e.message;
+  return String(e);
 }
 
 const SettingsContext = createContext<SettingsStoreValue | null>(null);
 
 export function SettingsProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE as State);
+
+  // Latest state snapshot for callbacks that need the value at dispatch
+  // time, not at closure-creation time (e.g. revert in setDebugTapTrace).
+  const stateRef = useRef<State>(state);
+  useEffect(() => {
+    stateRef.current = state;
+  });
 
   // Read persisted state once on mount. StrictMode double-invokes this
   // effect; the LOAD_SETTINGS reducer guard returns the same state object
@@ -169,6 +229,26 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
         exportFolder: INITIAL_STATE.exportFolder,
       },
     });
+  }, []);
+
+  // Fetch server settings once on mount. Independent of localStorage
+  // lifecycle. StrictMode will fire two fetches in dev; the reducer
+  // guards make the second dispatch a no-op. A cancelled flag swallows
+  // late responses if the provider unmounts mid-flight.
+  useEffect(() => {
+    let cancelled = false;
+    settingsServer
+      .getSettings()
+      .then((s) => {
+        if (!cancelled) dispatch({ type: 'LOAD_SERVER_SETTINGS_OK', payload: s });
+      })
+      .catch((e: unknown) => {
+        if (!cancelled)
+          dispatch({ type: 'LOAD_SERVER_SETTINGS_FAIL', payload: formatBackendError(e) });
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Debounced persistence. The cleanup clears the pending timeout
@@ -212,17 +292,43 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     dispatch({ type: 'SET_EXPORT_FOLDER', payload: path });
   }, []);
 
+  // Optimistic update + revert on failure. Concurrent clicks are NOT
+  // serialized — last response wins; acceptable for a debug-only flag.
+  // UI may disable the control while a PATCH is in flight (#5).
+  const setDebugTapTrace = useCallback(async (next: boolean): Promise<void> => {
+    const prev = stateRef.current.debugTapTrace;
+    if (prev === null) {
+      console.warn(
+        '[settingsStore] setDebugTapTrace called before server settings loaded; ignoring',
+      );
+      return;
+    }
+    dispatch({ type: 'SET_DEBUG_TAP_TRACE', payload: next });
+    try {
+      const resp = await settingsServer.patchSettings({ debug_tap_trace: next });
+      dispatch({ type: 'SET_DEBUG_TAP_TRACE', payload: resp.debug_tap_trace });
+      dispatch({ type: 'SET_SERVER_ERROR', payload: null });
+    } catch (e: unknown) {
+      dispatch({ type: 'SET_DEBUG_TAP_TRACE', payload: prev });
+      dispatch({ type: 'SET_SERVER_ERROR', payload: formatBackendError(e) });
+    }
+  }, []);
+
   const value = useMemo<SettingsStoreValue>(
     () => ({
       preset: state.preset,
       language: state.language,
       exportFolder: state.exportFolder,
       loaded: state.loaded,
+      debugTapTrace: state.debugTapTrace,
+      serverLoaded: state.serverLoaded,
+      serverError: state.serverError,
       setPreset,
       setLanguage,
       setExportFolder,
+      setDebugTapTrace,
     }),
-    [state, setPreset, setLanguage, setExportFolder],
+    [state, setPreset, setLanguage, setExportFolder, setDebugTapTrace],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

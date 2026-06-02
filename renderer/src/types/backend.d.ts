@@ -1,6 +1,6 @@
 /**
  * Mirror of backend pydantic schemas. Source of truth — backend/.
- * Sources (read 2026-05-26):
+ * Sources (read 2026-06-02):
  *   - JobState, FailureReason:                backend/core/queue_manager.py
  *   - DetectedScenario, RecordingMode,
  *     SkippedReason, *Request/*Response:      backend/api/jobs.py
@@ -11,6 +11,8 @@
  *   - PatchSpeakerName*:                      backend/api/transcripts.py
  *   - SaveMarkdown*:                          backend/api/export.py
  *   - Capabilities (ad-hoc dict shape):       backend/core/capability_probe.py
+ *   - AppSettings, AppSettingsPatch:          backend/core/app_settings.py
+ *   - DiagnosticBundleResponse (ad-hoc):      backend/api/diagnostics.py
  *
  * Keep names identical to backend. Do not rename.
  * BackendError lives in backendClient.ts (runtime class; cannot be
@@ -262,4 +264,28 @@ export interface Capabilities {
   tools: ToolsCapabilities;
   network: NetworkCapabilities;
   paths: PathsCapabilities;
+}
+
+// --- App settings (GET/PATCH /settings) ---
+
+export interface AppSettings {
+  app_settings_version: number;       // backend default 1
+  debug_tap_trace: boolean;           // backend StrictBool, default false
+}
+
+/**
+ * PATCH body. Omit a field to leave it unchanged — the backend uses
+ * exclude_none=True, so the "skip" signal is an absent property, not
+ * explicit null.
+ */
+export interface AppSettingsPatch {
+  debug_tap_trace?: boolean;
+}
+
+// --- Diagnostics (GET /diagnostics/bundle) ---
+
+export interface DiagnosticBundleResponse {
+  path: string;                       // absolute path on backend host
+  filename: string;
+  size_bytes: number;
 }
