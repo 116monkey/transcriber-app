@@ -22,7 +22,7 @@ import logging
 import threading
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictBool
 
 from .atomic_io import atomic_write_text
 from .logging_setup import get_logger, log_event
@@ -34,13 +34,13 @@ class AppSettings(BaseModel):
     model_config = ConfigDict(extra="ignore", frozen=True)
 
     app_settings_version: int = 1
-    debug_tap_trace: bool = False
+    debug_tap_trace: StrictBool = False
 
 
 class AppSettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    debug_tap_trace: bool | None = None
+    debug_tap_trace: StrictBool | None = None
 
 
 class AppSettingsManager:
