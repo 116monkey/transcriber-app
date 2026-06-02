@@ -1,7 +1,12 @@
+import { useState, type JSX } from 'react';
 import { AppStoreProvider, useAppStore } from './store/appStore';
 import { QueueStoreProvider } from './store/queueStore';
+import { SettingsProvider } from './store/settingsStore';
+import { CapabilityStatusBar } from './components/CapabilityStatusBar';
 import { ConfirmationCard } from './components/ConfirmationCard';
 import { FileQueue } from './components/FileQueue';
+import { ModelManagerPanel } from './components/ModelManagerPanel';
+import { Settings } from './components/Settings';
 import { TranscriptView } from './components/TranscriptView';
 import type { BackendState } from './types/window-api';
 import './App.css';
@@ -12,6 +17,16 @@ const STATE_LABEL: Record<BackendState, string> = {
   healthy: 'работает',
   failed: 'ошибка',
 };
+
+type Tab = 'queue' | 'models' | 'settings';
+
+const TAB_LABEL: Record<Tab, string> = {
+  queue: 'Очередь',
+  models: 'Модели',
+  settings: 'Настройки',
+};
+
+const TAB_ORDER: readonly Tab[] = ['queue', 'models', 'settings'];
 
 function StatusBadge() {
   const { backend, retry } = useAppStore();
@@ -65,9 +80,54 @@ function BackendGate() {
   );
 }
 
+interface TabsProps {
+  active: Tab;
+  onChange(tab: Tab): void;
+}
+
+function Tabs({ active, onChange }: TabsProps): JSX.Element {
+  return (
+    <div className="app-tabs" role="tablist" aria-label="Разделы">
+      {TAB_ORDER.map(tab => {
+        const selected = tab === active;
+        return (
+          <button
+            key={tab}
+            type="button"
+            role="tab"
+            id={`tab-${tab}`}
+            aria-selected={selected}
+            aria-controls={`tabpanel-${tab}`}
+            tabIndex={selected ? 0 : -1}
+            className="app-tabs__btn"
+            onClick={() => onChange(tab)}
+          >
+            {TAB_LABEL[tab]}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function QueueWorkspace(): JSX.Element {
+  return (
+    <div className="workspace">
+      <aside className="workspace__left">
+        <FileQueue />
+      </aside>
+      <section className="workspace__right">
+        <ConfirmationCard />
+        <TranscriptView />
+      </section>
+    </div>
+  );
+}
+
 function AppShell() {
   const { backend } = useAppStore();
   const isHealthy = backend.state === 'healthy';
+  const [tab, setTab] = useState<Tab>('queue');
 
   return (
     <div className="app-shell">
@@ -75,19 +135,45 @@ function AppShell() {
         <h1>TranscriberApp</h1>
         <StatusBadge />
       </header>
+
+      {isHealthy && (
+        <>
+          <CapabilityStatusBar />
+          <Tabs active={tab} onChange={setTab} />
+        </>
+      )}
+
       <main className="app-main">
-        {isHealthy ? (
-          <div className="workspace">
-            <aside className="workspace__left">
-              <FileQueue />
-            </aside>
-            <section className="workspace__right">
-              <ConfirmationCard />
-              <TranscriptView />
-            </section>
+        {!isHealthy && <BackendGate />}
+        {isHealthy && tab === 'queue' && (
+          <div
+            role="tabpanel"
+            id="tabpanel-queue"
+            aria-labelledby="tab-queue"
+            className="app-tabpanel app-tabpanel--queue"
+          >
+            <QueueWorkspace />
           </div>
-        ) : (
-          <BackendGate />
+        )}
+        {isHealthy && tab === 'models' && (
+          <div
+            role="tabpanel"
+            id="tabpanel-models"
+            aria-labelledby="tab-models"
+            className="app-tabpanel"
+          >
+            <ModelManagerPanel />
+          </div>
+        )}
+        {isHealthy && tab === 'settings' && (
+          <div
+            role="tabpanel"
+            id="tabpanel-settings"
+            aria-labelledby="tab-settings"
+            className="app-tabpanel"
+          >
+            <Settings />
+          </div>
         )}
       </main>
     </div>
@@ -97,9 +183,11 @@ function AppShell() {
 export default function App() {
   return (
     <AppStoreProvider>
-      <QueueStoreProvider>
-        <AppShell />
-      </QueueStoreProvider>
+      <SettingsProvider>
+        <QueueStoreProvider>
+          <AppShell />
+        </QueueStoreProvider>
+      </SettingsProvider>
     </AppStoreProvider>
   );
 }
