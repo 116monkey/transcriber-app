@@ -22,6 +22,10 @@ from backend.api.transcripts import router as transcripts_router  # noqa: E402
 from backend.capture.aggregate_cleanup import cleanup_phantom_aggregates  # noqa: E402
 from backend.capture.hal_trace import is_tap_trace_enabled  # noqa: E402
 from backend.core import storage  # noqa: E402
+from backend.core.app_settings import (  # noqa: E402
+    AppSettingsManager,
+    set_global as set_app_settings_global,
+)
 from backend.core.capability_probe import run_capability_probe  # noqa: E402
 from backend.core.config import APP_VERSION, BACKEND_HOST, BACKEND_PORT  # noqa: E402
 from backend.core.logging_setup import (  # noqa: E402
@@ -47,6 +51,18 @@ def create_app() -> FastAPI:
         },
     )
 
+    # Load persisted app settings before phantom_cleanup / capability_probe
+    # so any code path that reads is_tap_trace_enabled() during startup
+    # sees the merged env + persisted view (env still wins; see hal_trace).
+    app_settings_manager = AppSettingsManager(storage.get_app_settings_path())
+    loaded_snapshot = app_settings_manager.load()
+    set_app_settings_global(app_settings_manager)
+    log_event(
+        logger,
+        "app_settings_loaded",
+        {"snapshot": loaded_snapshot.model_dump()},
+    )
+
     phantom_result = cleanup_phantom_aggregates()
     capabilities = run_capability_probe(phantom_result)
 
@@ -63,6 +79,7 @@ def create_app() -> FastAPI:
     )
     app.state.capabilities = capabilities
     app.state.phantom_cleanup = phantom_result
+    app.state.app_settings = app_settings_manager
     ffmpeg_path = (capabilities.get("tools") or {}).get("ffmpeg_path")
     use_mock_engine = os.environ.get("TRANSCRIBER_USE_MOCK_ENGINE") == "1"
     app.state.queue_manager = QueueManager(
@@ -95,6 +112,7 @@ def create_app() -> FastAPI:
         {
             "endpoints": [
                 "/health",
+                "/settings",
                 "/settings/capabilities",
                 "/diagnostics/bundle",
                 "/jobs",

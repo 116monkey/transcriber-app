@@ -14,6 +14,7 @@ CACHE_DIR = APP_SUPPORT_DIR / "cache"
 DIAGNOSTICS_DIR = APP_SUPPORT_DIR / "diagnostics"
 
 JOBS_STATE_PATH = APP_SUPPORT_DIR / "jobs_state.json"
+APP_SETTINGS_PATH = APP_SUPPORT_DIR / "app_settings.json"
 
 _ALL_DIRS = (
     APP_SUPPORT_DIR,
@@ -71,6 +72,10 @@ def get_diagnostics_dir() -> Path:
 
 def get_jobs_state_path() -> Path:
     return JOBS_STATE_PATH
+
+
+def get_app_settings_path() -> Path:
+    return APP_SETTINGS_PATH
 
 
 _FORBIDDEN_FS_CHARS = re.compile(r'[\\/:*?"<>|]')
