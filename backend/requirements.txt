@@ -68,6 +68,7 @@ requests==2.32.3
 scikit-learn==1.8.0
 scipy==1.17.1
 silero-vad==5.1.2
+sounddevice==0.5.2
 soundfile==0.13.1
 soxr==1.1.0
 starlette==1.0.1
