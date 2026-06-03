@@ -113,13 +113,22 @@ function computeChips(c: Capabilities): Chip[] {
   return [macosChip(c), tapChip(c), micChip(c), ffmpegChip(c), modelChip(c)];
 }
 
+function aggregateWorstStatus(chips: Chip[]): ChipStatus {
+  if (chips.some(c => c.status === 'error')) return 'error';
+  if (chips.some(c => c.status === 'warning')) return 'warning';
+  return 'ok';
+}
+
 export function CapabilityStatusBar(): JSX.Element {
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [openTooltipId, setOpenTooltipId] = useState<ChipId | null>(null);
+  // Sole intent flag. `expanded` is derived; we never store it directly.
+  const [userExpanded, setUserExpanded] = useState(false);
 
   const isMountedRef = useRef(true);
   const issuedSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -160,10 +169,52 @@ export function CapabilityStatusBar(): JSX.Element {
     return () => document.removeEventListener('keydown', onKey);
   }, [openTooltipId]);
 
+  // Derived (cheap; no useMemo). Safe to compute when caps===null —
+  // empty chips → worstStatus='ok' → expanded=userExpanded=false → no listeners attach.
+  const chips = caps ? computeChips(caps) : [];
+  const worstStatus = aggregateWorstStatus(chips);
+  const hasProblem = worstStatus !== 'ok';
+  const canCollapse = !hasProblem;
+  const expanded = hasProblem || userExpanded;
+
+  // Escape collapses the bar only when the user opened it AND nothing
+  // is forcing it open. No-op on hasProblem — handler isn't even mounted.
+  useEffect(() => {
+    if (!userExpanded || !canCollapse) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setUserExpanded(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [userExpanded, canCollapse]);
+
+  // Outside-click collapses on mousedown. Listener is only attached
+  // while expanded AND collapsible — cleanup runs the moment either flips.
+  useEffect(() => {
+    if (!expanded || !canCollapse) return;
+    const onMouseDown = (e: MouseEvent): void => {
+      const root = containerRef.current;
+      if (root && !root.contains(e.target as Node)) {
+        setUserExpanded(false);
+        setOpenTooltipId(null);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [expanded, canCollapse]);
+
   const onChipClick = useCallback((chip: Chip): void => {
     if (chip.status === 'ok') return;
     setOpenTooltipId(prev => (prev === chip.id ? null : chip.id));
   }, []);
+
+  // Single handler for mouse and keyboard. <button> fires onClick on
+  // Enter/Space, so the canCollapse guard applies to both uniformly —
+  // aria-disabled alone is purely advisory and would not block keys.
+  const onToggleClick = useCallback((): void => {
+    if (hasProblem) return;
+    setUserExpanded(prev => !prev);
+  }, [hasProblem]);
 
   if (caps === null) {
     return (
@@ -173,10 +224,22 @@ export function CapabilityStatusBar(): JSX.Element {
     );
   }
 
-  const chips = computeChips(caps);
+  const toggleLabel = !expanded
+    ? 'Состояние системы: в порядке. Развернуть.'
+    : hasProblem
+      ? worstStatus === 'error'
+        ? 'Состояние системы: ошибка. Бар развёрнут.'
+        : 'Состояние системы: внимание. Бар развёрнут.'
+      : 'Состояние системы: в порядке. Свернуть.';
+
   return (
-    <div className="capability-bar" role="status" aria-live="polite">
-      {chips.map(chip => {
+    <div
+      ref={containerRef}
+      className={`capability-bar${expanded ? '' : ' capability-bar--collapsed'}`}
+      role="status"
+      aria-live="polite"
+    >
+      {expanded && chips.map(chip => {
         const isOpen = openTooltipId === chip.id;
         return (
           <div key={chip.id} className="capability-bar__chip-wrap">
@@ -205,6 +268,16 @@ export function CapabilityStatusBar(): JSX.Element {
           </div>
         );
       })}
+      <button
+        type="button"
+        className={`capability-bar__toggle capability-bar__toggle--${worstStatus}`}
+        onClick={onToggleClick}
+        aria-expanded={expanded}
+        aria-disabled={hasProblem}
+        aria-label={toggleLabel}
+      >
+        <span className="capability-bar__dot" aria-hidden="true" />
+      </button>
     </div>
   );
 }
