@@ -5,6 +5,8 @@ import struct
 from dataclasses import dataclass
 from typing import Any
 
+import objc
+
 from ..core.config import AGGREGATE_UID_PREFIX
 from ..core.logging_setup import get_logger, log_event
 from .hal_trace import hal_trace
@@ -49,7 +51,8 @@ def _make_address(selector: int):
 
 def _get_property_size(object_id: int, selector: int) -> int:
     addr = _make_address(selector)
-    result = CoreAudio.AudioObjectGetPropertyDataSize(object_id, addr, 0, None, None)
+    # pyobjc 12.1: qualifier must be b"" not None (None fails C-array conversion).
+    result = CoreAudio.AudioObjectGetPropertyDataSize(object_id, addr, 0, b"", None)
     if isinstance(result, tuple):
         status = int(result[0])
         size = int(result[-1])
@@ -64,8 +67,9 @@ def _get_property_size(object_id: int, selector: int) -> int:
 
 def _get_property_data(object_id: int, selector: int, in_size: int) -> Any:
     addr = _make_address(selector)
+    # pyobjc 12.1: qualifier must be b"" not None (None fails C-array conversion).
     result = CoreAudio.AudioObjectGetPropertyData(
-        object_id, addr, 0, None, in_size, None
+        object_id, addr, 0, b"", in_size, None
     )
     if isinstance(result, tuple):
         if len(result) >= 3:
@@ -88,6 +92,51 @@ def _as_str(value: Any) -> str | None:
         return None
     if isinstance(value, str):
         return value
+    # pyobjc 12.1 returns CFString-valued AudioObject properties as a
+    # raw 8-byte CFStringRef pointer (the bridge no longer dereferences
+    # it transparently). Unwrap via objc.objc_object so callers see a
+    # real Python str instead of bytes.repr(). Project is arm64-only
+    # (CLAUDE.md "macOS Apple Silicon only"), so the pointer is always
+    # 64-bit; "<Q" is correct here without an architecture branch.
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        b = bytes(value)
+        if len(b) < 8:
+            log_event(
+                logger,
+                "cfstring_deref_short_buffer",
+                {"len": len(b), "hex": b.hex()},
+                level=logging.WARNING,
+            )
+            return None
+        try:
+            ptr = struct.unpack("<Q", b[:8])[0]
+        except struct.error as e:
+            log_event(
+                logger,
+                "cfstring_deref_unpack_failed",
+                {"len": len(b), "hex": b[:16].hex(), "error": repr(e)},
+                level=logging.WARNING,
+            )
+            return None
+        if ptr == 0:
+            log_event(
+                logger,
+                "cfstring_deref_null_ptr",
+                {"hex": b[:8].hex()},
+                level=logging.WARNING,
+            )
+            return None
+        try:
+            cf = objc.objc_object(c_void_p=ptr)
+            return str(cf)
+        except Exception as e:
+            log_event(
+                logger,
+                "cfstring_deref_bridge_failed",
+                {"ptr_hex": f"{ptr:x}", "error": repr(e)},
+                level=logging.WARNING,
+            )
+            return None
     try:
         return str(value)
     except Exception:
