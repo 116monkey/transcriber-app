@@ -289,3 +289,69 @@ export interface DiagnosticBundleResponse {
   filename: string;
   size_bytes: number;
 }
+
+// --- Recording (POST /recording/start, POST /recording/stop, GET /recording/status) ---
+// Source: backend/api/recording.py:43-76 (commit b351b12).
+
+/**
+ * Recording-mode discriminator on the /recording/* surface. Mirrors
+ * `ApiRecordingMode` from backend/api/recording.py:43.
+ *
+ * Intentionally a separate alias from `RecordingMode` (the /jobs/*
+ * surface, line 54 above) even though the string values coincide
+ * today. /recording/* and /jobs/* are independent backend contracts;
+ * collapsing them behind one TS type would silently couple two modules
+ * whose value sets may drift in the future.
+ */
+export type ApiRecordingMode = 'online_meeting' | 'in_person_meeting';
+
+/**
+ * Recorder lifecycle state. Mirrors the inline Literal in
+ * backend/api/recording.py:69, which in turn surfaces
+ * RecorderStatus.state from backend/capture/base.py.
+ */
+export type RecordingState =
+  | 'idle'
+  | 'setting_up'
+  | 'recording'
+  | 'stopping'
+  | 'failed';
+
+export interface StartRecordingRequest {
+  mode: ApiRecordingMode;
+}
+
+export interface StartRecordingResponse {
+  recording_id: string;
+  mode: ApiRecordingMode;
+  file_path: string;
+  started_at: string;          // ISO-8601 from RecorderStatus.started_at
+}
+
+export interface StopRecordingResponse {
+  recording_id: string;
+  file_path: string;
+  mode: ApiRecordingMode;
+  channels: number;
+  sample_rate: number;
+  duration_seconds: number;
+  job_id: string;
+  /**
+   * Always 'awaiting_confirmation' in practice — backend comment at
+   * recording.py:65 pins this to queue_manager.py:274. Typed as the
+   * full `JobState` union to mirror the backend Pydantic model 1:1
+   * rather than narrowing on the client side.
+   */
+  job_state: JobState;
+}
+
+export interface RecordingStatusResponse {
+  state: RecordingState;
+  recording_id: string | null;
+  mode: ApiRecordingMode | null;
+  started_at: string | null;
+  duration_seconds: number;
+  sample_count: number;
+  file_path: string | null;
+  error: string | null;
+}
