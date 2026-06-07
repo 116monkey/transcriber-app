@@ -1,0 +1,230 @@
+/* Recorder.tsx — BEM-ish naming, tokens only (no hex literals).
+   Pulse uses an absolutely-positioned ::before + transform/opacity
+   instead of box-shadow alpha so we don't need an rgba() form of
+   --color-danger. */
+
+.recorder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-6);
+  max-width: 520px;
+  margin: 0 auto;
+}
+
+.recorder--active {
+  align-items: center;
+}
+
+/* === Step 1: idle === */
+
+.recorder__modes {
+  border: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.recorder__modes:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.recorder__modes-legend {
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+  margin-bottom: var(--space-3);
+  padding: 0;
+}
+
+.recorder__mode {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elev);
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+
+.recorder__mode:hover {
+  border-color: var(--color-accent);
+}
+
+.recorder__mode--selected {
+  border-color: var(--color-accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.recorder__mode-radio {
+  margin-top: var(--space-1);
+  accent-color: var(--color-accent);
+}
+
+.recorder__mode-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.recorder__mode-title {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+}
+
+.recorder__mode-desc {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.recorder__start {
+  align-self: center;
+  min-width: 200px;
+  padding: var(--space-3) var(--space-6);
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  border: none;
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+}
+
+.recorder__start:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
+.recorder__start:disabled {
+  background: var(--color-neutral);
+  cursor: not-allowed;
+}
+
+/* === Step 2: active === */
+
+.recorder__stop {
+  position: relative;
+  width: 200px;
+  height: 200px;
+  border-radius: 50%;
+  background: var(--color-danger);
+  color: var(--color-text-on-accent);
+  border: none;
+  cursor: pointer;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  z-index: 0;
+}
+
+.recorder__stop:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+
+.recorder__stop:disabled {
+  background: var(--color-neutral);
+  cursor: not-allowed;
+}
+
+.recorder__stop--pulsing::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--color-danger);
+  z-index: -1;
+  animation: recorder-pulse 1.6s ease-out infinite;
+  pointer-events: none;
+}
+
+@keyframes recorder-pulse {
+  0% { transform: scale(1); opacity: 0.6; }
+  100% { transform: scale(1.5); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .recorder__stop--pulsing::before {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+.recorder__timer {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.recorder__channels {
+  display: flex;
+  gap: var(--space-4);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.recorder__channel {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.recorder__channel-check {
+  color: var(--color-success);
+  font-weight: var(--font-weight-semibold);
+}
+
+.recorder__hint {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-normal);
+  max-width: 460px;
+  margin: 0;
+  text-align: center;
+}
+
+/* === Errors === */
+
+.recorder__error,
+.recorder__server-error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+}
+
+.recorder__error {
+  background: var(--color-surface);
+  border: 1px solid var(--color-danger);
+  color: var(--color-danger);
+}
+
+.recorder__server-error {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+}
+
+.recorder__error-text {
+  flex: 1;
+}
+
+.recorder__error-dismiss {
+  background: transparent;
+  border: 1px solid var(--color-danger);
+  color: var(--color-danger);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
