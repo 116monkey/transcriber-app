@@ -167,10 +167,13 @@ async def _amain() -> int:
     phantoms_after_init = _phantom_count()
     print(f"phantoms_after_init={phantoms_after_init}")
 
-    # Drive lifespan startup so QueueManager worker starts (and we get
-    # the same setup as production).
-    await app.router.startup()
-    try:
+    # Drive lifespan via the public async-context-manager path so the
+    # QueueManager worker starts (and @app.on_event("startup") hooks
+    # fire) the same way ASGI servers (uvicorn) do in production.
+    # APIRouter has no public .startup()/.shutdown() — earlier attempt
+    # used those and crashed with AttributeError before the first
+    # recording.
+    async with app.router.lifespan_context(app):
         s = (await _asgi_call(app, "GET", "/recording/status")).json()
         if s["state"] != "idle":
             print(f"initial state FAIL: {s['state']}")
@@ -187,8 +190,6 @@ async def _amain() -> int:
         rc = await _run_one(app, "in_person_meeting", INPERSON_RECORD_SECONDS)
         if rc != 0:
             return rc
-    finally:
-        await app.router.shutdown()
 
     phantoms_end = _phantom_count()
     print(f"\nphantoms_end={phantoms_end}")
