@@ -1,11 +1,13 @@
 import { useState, type JSX } from 'react';
 import { AppStoreProvider, useAppStore } from './store/appStore';
 import { QueueStoreProvider } from './store/queueStore';
+import { RecordingStoreProvider } from './store/recordingStore';
 import { SettingsProvider } from './store/settingsStore';
 import { CapabilityStatusBar } from './components/CapabilityStatusBar';
 import { ConfirmationCard } from './components/ConfirmationCard';
 import { FileQueue } from './components/FileQueue';
 import { ModelManagerPanel } from './components/ModelManagerPanel';
+import { Recorder } from './components/Recorder';
 import { Settings } from './components/Settings';
 import { TranscriptView } from './components/TranscriptView';
 import type { BackendState } from './types/window-api';
@@ -18,15 +20,16 @@ const STATE_LABEL: Record<BackendState, string> = {
   failed: 'ошибка',
 };
 
-type Tab = 'queue' | 'models' | 'settings';
+type Tab = 'recording' | 'queue' | 'models' | 'settings';
 
 const TAB_LABEL: Record<Tab, string> = {
+  recording: 'Запись',
   queue: 'Очередь',
   models: 'Модели',
   settings: 'Настройки',
 };
 
-const TAB_ORDER: readonly Tab[] = ['queue', 'models', 'settings'];
+const TAB_ORDER: readonly Tab[] = ['recording', 'queue', 'models', 'settings'];
 
 function StatusBadge() {
   const { backend, retry } = useAppStore();
@@ -127,7 +130,7 @@ function QueueWorkspace(): JSX.Element {
 function AppShell() {
   const { backend } = useAppStore();
   const isHealthy = backend.state === 'healthy';
-  const [tab, setTab] = useState<Tab>('queue');
+  const [tab, setTab] = useState<Tab>('recording');
 
   return (
     <div className="app-shell">
@@ -145,6 +148,16 @@ function AppShell() {
 
       <main className="app-main">
         {!isHealthy && <BackendGate />}
+        {isHealthy && tab === 'recording' && (
+          <div
+            role="tabpanel"
+            id="tabpanel-recording"
+            aria-labelledby="tab-recording"
+            className="app-tabpanel"
+          >
+            <Recorder onSwitchTab={setTab} />
+          </div>
+        )}
         {isHealthy && tab === 'queue' && (
           <div
             role="tabpanel"
@@ -185,7 +198,9 @@ export default function App() {
     <AppStoreProvider>
       <SettingsProvider>
         <QueueStoreProvider>
-          <AppShell />
+          <RecordingStoreProvider>
+            <AppShell />
+          </RecordingStoreProvider>
         </QueueStoreProvider>
       </SettingsProvider>
     </AppStoreProvider>
