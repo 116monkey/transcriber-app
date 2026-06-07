@@ -1,0 +1,315 @@
+"""REST surface for the Recorder singleton.
+
+Maps RuntimeError strings from backend/capture/recorder.py 1:1 to HTTP
+codes. recorder.py is closed (commit #6, NOT-TOUCH); the error-prefix
+table below MUST be kept in sync manually if recorder.py ever changes
+its raise strings:
+    recorder_not_idle              -> 409
+    recorder_already_stopping      -> 409
+    recorder_not_recording         -> 409
+    unknown_recording_mode         -> 400
+    unknown_recording_mode_on_stop -> 500
+TapError / ScreenRecordingPermissionError / AggregateCaptureError are
+mapped by class — see except-ladder in start_recording. Subclass order
+is load-bearing: ScreenRecordingPermissionError IS-A TapError
+(tap_manager.py:81) and both IS-A RuntimeError, so the bare
+RuntimeError ladder MUST sit at the bottom.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import BaseModel
+
+from ..capture.base import RecorderStatus, RecordingMode
+from ..capture.coreaudio_ioproc import AggregateCaptureError
+from ..capture.recorder import Recorder
+from ..capture.tap_manager import ScreenRecordingPermissionError, TapError
+from ..core import storage
+from ..core.logging_setup import get_logger, log_event
+from ..core.queue_manager import JobState, QueueManager
+
+router = APIRouter()
+logger = get_logger("api.recording")
+
+
+# ---- Pydantic models -----------------------------------------------
+
+ApiRecordingMode = Literal["online_meeting", "in_person_meeting"]
+
+
+class StartRecordingRequest(BaseModel):
+    mode: ApiRecordingMode
+
+
+class StartRecordingResponse(BaseModel):
+    recording_id: str
+    mode: ApiRecordingMode
+    file_path: str
+    started_at: str
+
+
+class StopRecordingResponse(BaseModel):
+    recording_id: str
+    file_path: str
+    mode: ApiRecordingMode
+    channels: int
+    sample_rate: int
+    duration_seconds: float
+    job_id: str
+    job_state: JobState  # always "awaiting_confirmation" per queue_manager.py:274
+
+
+class RecordingStatusResponse(BaseModel):
+    state: Literal["idle", "setting_up", "recording", "stopping", "failed"]
+    recording_id: str | None
+    mode: ApiRecordingMode | None
+    started_at: str | None
+    duration_seconds: float
+    sample_count: int
+    file_path: str | None
+    error: str | None
+
+
+# ---- dependency getters --------------------------------------------
+
+
+def _get_recorder(request: Request) -> Recorder:
+    recorder: Recorder | None = getattr(request.app.state, "recorder", None)
+    if recorder is None:
+        raise HTTPException(status_code=500, detail="recorder_not_initialized")
+    return recorder
+
+
+def _get_manager(request: Request) -> QueueManager:
+    manager: QueueManager | None = getattr(request.app.state, "queue_manager", None)
+    if manager is None:
+        raise HTTPException(status_code=500, detail="queue_manager_not_initialized")
+    return manager
+
+
+# ---- helpers -------------------------------------------------------
+
+
+def _now_filename_stamp() -> str:
+    return datetime.now().strftime("%Y-%m-%d-%H%M%S")
+
+
+def _output_path_for(mode: RecordingMode) -> Path:
+    prefix = "online" if mode == RecordingMode.ONLINE_MEETING else "in-person"
+    name = f"{prefix}-{_now_filename_stamp()}.wav"
+    return storage.unique_path(storage.get_recordings_dir(), name)
+
+
+def _status_response(s: RecorderStatus) -> RecordingStatusResponse:
+    return RecordingStatusResponse(
+        state=s.state,
+        recording_id=s.recording_id,
+        mode=s.mode.value if s.mode else None,
+        started_at=s.started_at,
+        duration_seconds=s.duration_seconds,
+        sample_count=s.sample_count,
+        file_path=s.file_path,
+        error=s.error,
+    )
+
+
+def _runtime_error_payload(exc: RuntimeError) -> tuple[int, dict]:
+    """Map recorder.py RuntimeError strings to (http_code, body).
+
+    Prefix-based parse — recorder.py raises 'prefix: detail'. The
+    prefixes are part of the contract documented at the top of this
+    module; if recorder.py ever changes them this function must be
+    updated in lockstep.
+    """
+    msg = str(exc)
+    prefix = msg.split(":", 1)[0]
+    if prefix == "recorder_not_idle":
+        state = msg.partition("state=")[2] or None
+        return 409, {"error": "recorder_not_idle", "state": state}
+    if prefix == "recorder_already_stopping":
+        return 409, {"error": "recorder_already_stopping"}
+    if prefix == "recorder_not_recording":
+        state = msg.partition("state=")[2] or None
+        return 409, {"error": "recorder_not_recording", "state": state}
+    if prefix == "unknown_recording_mode":
+        return 400, {"error": "unknown_recording_mode"}
+    # Unknown RuntimeError — includes unknown_recording_mode_on_stop
+    # (internal bug-guard) and any MicStream RuntimeError that escaped
+    # rollback. 500 is correct: not the user's fault.
+    return 500, {"error": "internal", "message": msg}
+
+
+# ---- endpoints -----------------------------------------------------
+
+
+@router.post(
+    "/recording/start",
+    response_model=StartRecordingResponse,
+    status_code=status.HTTP_200_OK,
+)
+def start_recording(
+    payload: StartRecordingRequest, request: Request
+) -> StartRecordingResponse:
+    # def (not async): recorder.start() is sync + can take hundreds of
+    # ms (HAL STEP1-3). FastAPI runs def-endpoints in the threadpool —
+    # event loop is not blocked. set_recording_active is a plain bool
+    # setter (queue_manager.py:226-228), safe from any thread.
+    recorder = _get_recorder(request)
+    manager = _get_manager(request)
+
+    mode = RecordingMode(payload.mode)
+    output_path = _output_path_for(mode)
+
+    # The flag means "is recording in progress?", not "did this request
+    # succeed?". We may ONLY clear it when WE were the ones who put it
+    # up AND our own attempt rolled back to idle. Any other failure
+    # (recorder_not_idle = a different recording is live) must leave
+    # the flag untouched, otherwise we'd unpause the queue worker
+    # mid-recording and start ASR competing for CPU with the live tap.
+    flag_owner = False
+    try:
+        manager.set_recording_active(True)
+        flag_owner = True
+        recorder.start(output_path, mode)
+    # ORDER MATTERS: subclasses first, bare RuntimeError last.
+    # ScreenRecordingPermissionError IS-A TapError IS-A RuntimeError;
+    # AggregateCaptureError IS-A RuntimeError. A bare `except
+    # RuntimeError` at the top would swallow 403/503 cases and leak
+    # them as 500. Keep this ladder ordered narrow → wide.
+    except ScreenRecordingPermissionError as exc:
+        if flag_owner:
+            manager.set_recording_active(False)
+        log_event(
+            logger,
+            "recording_start_tcc_denied",
+            {"raw_status": exc.raw_status, "message": str(exc)},
+            level=logging.WARNING,
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "screen_recording_permission_denied",
+                "raw_status": exc.raw_status,
+                "message": str(exc),
+            },
+        ) from exc
+    except TapError as exc:
+        if flag_owner:
+            manager.set_recording_active(False)
+        log_event(
+            logger,
+            "recording_start_tap_error",
+            {"raw_status": exc.raw_status, "message": str(exc)},
+            level=logging.ERROR,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "tap_setup_failed",
+                "raw_status": exc.raw_status,
+                "message": str(exc),
+            },
+        ) from exc
+    except AggregateCaptureError as exc:
+        if flag_owner:
+            manager.set_recording_active(False)
+        log_event(
+            logger,
+            "recording_start_aggregate_error",
+            {"raw_status": exc.raw_status, "message": str(exc)},
+            level=logging.ERROR,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "aggregate_capture_failed",
+                "raw_status": exc.raw_status,
+                "message": str(exc),
+            },
+        ) from exc
+    except RuntimeError as exc:
+        msg = str(exc)
+        code, body = _runtime_error_payload(exc)
+        if msg.startswith("recorder_not_idle"):
+            # Not our recording — DO NOT touch the flag.
+            raise HTTPException(status_code=code, detail=body) from exc
+        # Real start failure: recorder rolled back to "idle" via its
+        # own _rollback_online/_rollback_in_person (recorder.py:178-185).
+        # Safe to release the flag we set.
+        if flag_owner:
+            manager.set_recording_active(False)
+        raise HTTPException(status_code=code, detail=body) from exc
+
+    s = recorder.get_status()
+    # Invariant after successful start(): state == "recording",
+    # recording_id and started_at are non-None.
+    assert s.recording_id is not None
+    assert s.started_at is not None
+    return StartRecordingResponse(
+        recording_id=s.recording_id,
+        mode=payload.mode,
+        file_path=str(output_path),
+        started_at=s.started_at,
+    )
+
+
+@router.post(
+    "/recording/stop",
+    response_model=StopRecordingResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def stop_recording(request: Request) -> StopRecordingResponse:
+    # async def: we await manager.submit() below. recorder.stop() is
+    # sync + slow (consumer.join up to 2s, writer.close on disk) —
+    # wrap explicitly in to_thread so the event loop stays responsive.
+    recorder = _get_recorder(request)
+    manager = _get_manager(request)
+
+    # Pre-stop guards (recorder_not_recording / already_stopping) raise
+    # BEFORE any state mutation in recorder.stop() (recorder.py:189-204).
+    # In those cases the flag was never ours to clear in this request;
+    # the lifecycle owner is whichever start() set it. Do not touch
+    # the flag on those paths.
+    try:
+        result = await asyncio.to_thread(recorder.stop)
+    except RuntimeError as exc:
+        code, body = _runtime_error_payload(exc)
+        raise HTTPException(status_code=code, detail=body) from exc
+
+    # try/finally guarantees the flag drops even if submit() raises.
+    # By this point recorder is back at "idle" (recorder.py:462-463,
+    # 739-740 — _reset_runtime_to_idle_locked runs in stop's finally).
+    try:
+        job = await manager.submit(
+            result.file_path,
+            language="ru",
+            preset="balanced",
+            recording_mode=result.mode.value,
+        )
+    finally:
+        manager.set_recording_active(False)
+
+    return StopRecordingResponse(
+        recording_id=result.recording_id,
+        file_path=str(result.file_path),
+        mode=result.mode.value,
+        channels=result.channels,
+        sample_rate=result.sample_rate,
+        duration_seconds=result.duration_seconds,
+        job_id=job.id,
+        job_state=job.state,
+    )
+
+
+@router.get("/recording/status", response_model=RecordingStatusResponse)
+def get_recording_status(request: Request) -> RecordingStatusResponse:
+    # def: get_status() is microseconds under RLock (recorder.py:94-105).
+    # No I/O. FastAPI runs in threadpool — fine.
+    recorder = _get_recorder(request)
+    return _status_response(recorder.get_status())

@@ -17,10 +17,12 @@ from backend.api.diagnostics import router as diagnostics_router  # noqa: E402
 from backend.api.export import router as export_router  # noqa: E402
 from backend.api.jobs import router as jobs_router  # noqa: E402
 from backend.api.models import router as models_router  # noqa: E402
+from backend.api.recording import router as recording_router  # noqa: E402
 from backend.api.settings import router as settings_router  # noqa: E402
 from backend.api.transcripts import router as transcripts_router  # noqa: E402
 from backend.capture.aggregate_cleanup import cleanup_phantom_aggregates  # noqa: E402
 from backend.capture.hal_trace import is_tap_trace_enabled  # noqa: E402
+from backend.capture.recorder import Recorder  # noqa: E402
 from backend.core import storage  # noqa: E402
 from backend.core.app_settings import (  # noqa: E402
     AppSettingsManager,
@@ -86,6 +88,11 @@ def create_app() -> FastAPI:
         ffmpeg_path=ffmpeg_path,
         use_mock_engine=use_mock_engine,
     )
+    # Single shared Recorder for the whole process. Holds HAL handles
+    # during recording — must NOT be reconstructed per request. The
+    # constructor is HAL-free (locks + None fields, recorder.py:68-90);
+    # HAL setup only happens inside start().
+    app.state.recorder = Recorder()
 
     @app.on_event("startup")
     async def _start_queue() -> None:
@@ -105,6 +112,7 @@ def create_app() -> FastAPI:
     app.include_router(models_router)
     app.include_router(export_router)
     app.include_router(transcripts_router)
+    app.include_router(recording_router)
 
     log_event(
         logger,
@@ -125,6 +133,9 @@ def create_app() -> FastAPI:
                 "/export/{job_id}/markdown",
                 "/export/{job_id}/json",
                 "/export/{job_id}/save_markdown",
+                "/recording/start",
+                "/recording/stop",
+                "/recording/status",
             ]
         },
     )
