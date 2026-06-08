@@ -1,4 +1,4 @@
-import { Tray, nativeImage, type NativeImage } from 'electron';
+import { Notification, Tray, nativeImage, type NativeImage } from 'electron';
 import * as path from 'node:path';
 
 // Hardcoded mirror of backend-supervisor.ts:7. If the backend port ever
@@ -17,10 +17,18 @@ export interface TrayControllerOptions {
    *  Electron's createFromPath picks up the @2x file automatically when
    *  the @1x path is given (HiDPI naming convention). */
   assetsDir: string;
+
+  /** Fires on the tray's native 'click' event (left-click on macOS).
+   *  Receives the icon state AS CURRENTLY PAINTED — which may be an
+   *  in-flight optimistic state, not necessarily backend truth. The
+   *  implementer branches on this value and orchestrates POSTs /
+   *  optimistic transitions via beginOptimistic / endOptimistic. */
+  onLeftClick: (currentIcon: IconState) => void;
 }
 
 interface RecordingStatusPartial {
   state: 'idle' | 'setting_up' | 'recording' | 'stopping' | 'failed';
+  error: string | null;
 }
 
 export class TrayController {
@@ -31,6 +39,23 @@ export class TrayController {
   private pollHandle: NodeJS.Timeout | null = null;
   private issuedSeq = 0;
   private appliedSeq = 0;
+
+  // Optimistic paint lease. While `optimisticToken !== null`, the
+  // reconciler in _applyServerState suppresses its paint so the
+  // click's optimistic icon survives a poll that races the in-flight
+  // POST. optimisticGen is the monotonic source; tokens are handed
+  // back to the caller (main.ts) which closes the lease via
+  // endOptimistic. Intentionally orthogonal to issuedSeq/appliedSeq:
+  // those guard poll-vs-poll ordering; this guards click-vs-poll.
+  private optimisticToken: number | null = null;
+  private optimisticGen = 0;
+
+  // Dedup sentinel for recording-failure notifications. Set by either
+  // notification site (HTTP non-2xx via main → maybeNotifyRecordingFailure,
+  // or the reconciler observing backend state='failed'). Reset when
+  // the reconciler sees ANY non-'failed' status, so a fresh failure on
+  // a later attempt can be surfaced.
+  private failedAlreadyNotified = false;
   private destroyed = false;
 
   constructor(private readonly opts: TrayControllerOptions) {}
@@ -62,6 +87,14 @@ export class TrayController {
     // setIconState: 'unknown' and 'idle' share the silhouette by design).
     this.tray = new Tray(this.idleImage);
 
+    this.tray.on('click', () => {
+      // Left-click on macOS. We deliberately do NOT call setContextMenu
+      // — that would intercept the left-click and open the menu, which
+      // is wired separately for right-click in #3.
+      if (this.destroyed) return;
+      this.opts.onLeftClick(this.currentIcon);
+    });
+
     this.pollHandle = setInterval(() => {
       void this._poll();
     }, POLL_INTERVAL_MS);
@@ -85,6 +118,40 @@ export class TrayController {
       this.tray.setImage(img);
     }
     this.currentIcon = next;
+  }
+
+  /** Acquire an optimistic paint lease: paint `next` immediately AND
+   *  suppress reconciler paints until endOptimistic(token) is called.
+   *  Returns a monotonic token. A later beginOptimistic supersedes
+   *  outstanding tokens — endOptimistic with a superseded token is a
+   *  no-op, so a rapid double-click can't release the newer lease. */
+  beginOptimistic(next: IconState): number {
+    const token = ++this.optimisticGen;
+    this.optimisticToken = token;
+    // setIconState bypasses the optimistic gate — main holds the lease
+    // and is allowed to repaint inside it (e.g. on failure revert).
+    this.setIconState(next);
+    return token;
+  }
+
+  /** Release the optimistic lease iff `token` is still active.
+   *  No-op for superseded tokens (the newer lease keeps suppression). */
+  endOptimistic(token: number): void {
+    if (this.optimisticToken === token) {
+      this.optimisticToken = null;
+    }
+  }
+
+  /** Fire a native Notification iff one hasn't already been fired for
+   *  the current failure window. Dedup sentinel is reset by the
+   *  reconciler when backend state leaves 'failed'. Caller supplies
+   *  the title (different text for HTTP-failed-start vs poll-observed
+   *  runtime-failure) and the human-readable body. */
+  maybeNotifyRecordingFailure(title: string, body: string): void {
+    if (this.destroyed) return;
+    if (this.failedAlreadyNotified) return;
+    this.failedAlreadyNotified = true;
+    new Notification({ title, body }).show();
   }
 
   destroy(): void {
@@ -125,6 +192,26 @@ export class TrayController {
   }
 
   private _applyServerState(s: RecordingStatusPartial | null): void {
+    // Notification handling and sentinel reset live OUTSIDE the
+    // optimistic paint gate below: a 'failed' status surfaced via the
+    // poll must still be reported to the user even if an in-flight
+    // optimistic transition is holding the icon's paint.
+    if (s !== null) {
+      if (s.state === 'failed') {
+        this.maybeNotifyRecordingFailure(
+          'Запись завершилась ошибкой',
+          s.error ?? 'Неизвестная ошибка',
+        );
+      } else {
+        this.failedAlreadyNotified = false;
+      }
+    }
+
+    // Paint gate. seq tracking in _poll is unaffected: appliedSeq was
+    // already updated before this method was called, so subsequent
+    // out-of-order polls still drop on the existing guard.
+    if (this.optimisticToken !== null) return;
+
     let next: IconState;
     if (s === null) {
       next = 'unknown';
@@ -135,9 +222,9 @@ export class TrayController {
     ) {
       next = 'recording';
     } else {
-      // 'idle' | 'failed' → idle. Surfacing 'failed' as a user-visible
-      // notification is wired in #2 (with dedup against the HTTP-error
-      // notification site).
+      // 'idle' | 'failed' → idle silhouette. Surfacing 'failed' as a
+      // user-visible notification happens above in this method, before
+      // the optimistic gate.
       next = 'idle';
     }
     this.setIconState(next);
