@@ -9,6 +9,15 @@
   font-size: var(--font-size-md);
 }
 
+/* Embedded variant: rendered inside a parent panel (e.g. Settings'
+   "Модели" section) that already provides its own padding and surface.
+   Drop the component's own outer padding and background so it adopts
+   the parent surface instead of painting a second card on top. */
+.model-manager--embedded {
+  padding: 0;
+  background: transparent;
+}
+
 .model-manager__loading,
 .model-manager__error {
   padding: var(--space-4);

@@ -6,7 +6,6 @@ import { SettingsProvider } from './store/settingsStore';
 import { CapabilityStatusBar } from './components/CapabilityStatusBar';
 import { ConfirmationCard } from './components/ConfirmationCard';
 import { FileQueue } from './components/FileQueue';
-import { ModelManagerPanel } from './components/ModelManagerPanel';
 import { Recorder } from './components/Recorder';
 import { Settings } from './components/Settings';
 import { TranscriptView } from './components/TranscriptView';
@@ -20,16 +19,15 @@ const STATE_LABEL: Record<BackendState, string> = {
   failed: 'ошибка',
 };
 
-type Tab = 'recording' | 'queue' | 'models' | 'settings';
+type Tab = 'recording' | 'queue' | 'settings';
 
 const TAB_LABEL: Record<Tab, string> = {
   recording: 'Записать',
   queue: 'Транскрибировать',
-  models: 'Модели',
   settings: 'Настройки',
 };
 
-const TAB_ORDER: readonly Tab[] = ['recording', 'queue', 'models', 'settings'];
+const TAB_ORDER: readonly Tab[] = ['recording', 'queue', 'settings'];
 
 function StatusBadge() {
   const { backend, retry } = useAppStore();
@@ -166,16 +164,6 @@ function AppShell() {
             className="app-tabpanel app-tabpanel--queue"
           >
             <QueueWorkspace />
-          </div>
-        )}
-        {isHealthy && tab === 'models' && (
-          <div
-            role="tabpanel"
-            id="tabpanel-models"
-            aria-labelledby="tab-models"
-            className="app-tabpanel"
-          >
-            <ModelManagerPanel />
           </div>
         )}
         {isHealthy && tab === 'settings' && (

@@ -167,7 +167,13 @@ function describeError(e: unknown): string {
   return String(e);
 }
 
-export function ModelManagerPanel(): JSX.Element {
+interface ModelManagerPanelProps {
+  embedded?: boolean;
+}
+
+export function ModelManagerPanel({
+  embedded = false,
+}: ModelManagerPanelProps = {}): JSX.Element {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE as State);
   const { preset: defaultPreset } = useSettingsStore();
 
@@ -298,9 +304,13 @@ export function ModelManagerPanel(): JSX.Element {
     });
   }, []);
 
+  const rootClass = embedded
+    ? 'model-manager model-manager--embedded'
+    : 'model-manager';
+
   if (state.statusLoading) {
     return (
-      <section className="model-manager" aria-busy="true">
+      <section className={rootClass} aria-busy="true">
         <div className="model-manager__loading">Загрузка состояния моделей…</div>
       </section>
     );
@@ -308,7 +318,7 @@ export function ModelManagerPanel(): JSX.Element {
 
   if (state.statusError !== null || state.status === null) {
     return (
-      <section className="model-manager">
+      <section className={rootClass}>
         <div className="model-manager__error">
           <span>
             Не удалось получить статус моделей
@@ -330,7 +340,7 @@ export function ModelManagerPanel(): JSX.Element {
   const installInProgress = state.activeTask !== null;
 
   return (
-    <section className="model-manager">
+    <section className={rootClass}>
       <div className="model-manager__network" role="status">
         <NetworkChip label="HuggingFace" ok={network.hf} />
         <NetworkChip label="ModelScope" ok={network.modelscope} />

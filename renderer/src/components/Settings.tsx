@@ -14,6 +14,7 @@ import {
 import { useCapabilities } from '../hooks/useCapabilities';
 import { settingsServer } from '../api/settingsServerClient';
 import type { DiagnosticBundleResponse } from '../types/backend';
+import { ModelManagerPanel } from './ModelManagerPanel';
 import './Settings.css';
 
 /**
@@ -275,6 +276,11 @@ export function Settings(): JSX.Element {
             ))}
           </select>
         </div>
+      </div>
+
+      <div className="settings__section">
+        <h3 className="settings__section-title">Модели</h3>
+        <ModelManagerPanel embedded />
       </div>
 
       <div className="settings__section">
