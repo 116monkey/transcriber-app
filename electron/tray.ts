@@ -149,6 +149,10 @@ export class TrayController {
     this.currentIcon = next;
   }
 
+  getCurrentIcon(): IconState {
+    return this.currentIcon;
+  }
+
   /** Acquire an optimistic paint lease: paint `next` immediately AND
    *  suppress reconciler paints until endOptimistic(token) is called.
    *  Returns a monotonic token. A later beginOptimistic supersedes

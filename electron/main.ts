@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, globalShortcut } from 'electron';
 import * as path from 'node:path';
 import { BackendSupervisor } from './backend-supervisor';
 import { registerDialogHandlers } from './ipc/dialogs';
@@ -41,6 +41,12 @@ const SHUTDOWN_STATUS_FETCH_MS = 1_500;
 // recorder's settle, so the endpoint completes cleanly on the server.
 const SHUTDOWN_STOP_POST_MS = 3_000;
 const SHUTDOWN_POLL_INTERVAL_MS = 250;
+
+// Global toggle hotkey runs the same path as tray left-click. Fallback
+// exists because globalShortcut.register can silently fail (returns
+// false or isRegistered === false) when another app holds the chord.
+const SHORTCUT_PRIMARY = 'Control+Command+R';
+const SHORTCUT_FALLBACK = 'Control+Command+0';
 
 type ShutdownStatus = {
   state: 'idle' | 'setting_up' | 'recording' | 'stopping' | 'failed';
@@ -250,7 +256,7 @@ async function runShutdown(): Promise<void> {
     console.warn('[shutdown] graceful-stop threw, forcing shutdown', e);
   } finally {
     clearTimeout(deadlineTimer);
-    // TODO(phase-7.5 #4): globalShortcut.unregisterAll() lands here.
+    globalShortcut.unregisterAll();
     // tray.destroy() also clears its 2s reconciliation poll, so the
     // tray won't keep hitting /recording/status while supervisor.stop
     // tears the backend down. Order matters: tray before supervisor.
@@ -442,6 +448,36 @@ app.whenReady().then(async () => {
     },
   });
   tray.init();
+
+  // Global shortcut: same toggle as tray left-click, runs while the app
+  // is in background or window is closed. Two guards: tray===null
+  // closes the gap before init / after destroy; cleanShutdownStarted
+  // blocks a stray fire between before-quit and the unregisterAll in
+  // runShutdown's finally. Silent on failure — handleTrayClick already
+  // surfaces start-failure as a Notification.
+  const toggleRecording = () => {
+    if (tray === null || cleanShutdownStarted) return;
+    void handleTrayClick(tray.getCurrentIcon());
+  };
+  const primaryOk =
+    globalShortcut.register(SHORTCUT_PRIMARY, toggleRecording) &&
+    globalShortcut.isRegistered(SHORTCUT_PRIMARY);
+  if (primaryOk) {
+    console.log('[shortcut] registered', SHORTCUT_PRIMARY);
+  } else {
+    const fallbackOk =
+      globalShortcut.register(SHORTCUT_FALLBACK, toggleRecording) &&
+      globalShortcut.isRegistered(SHORTCUT_FALLBACK);
+    if (fallbackOk) {
+      console.log('[shortcut] registered', SHORTCUT_FALLBACK);
+    } else {
+      console.warn(
+        '[shortcut] both chords failed to register:',
+        SHORTCUT_PRIMARY,
+        SHORTCUT_FALLBACK,
+      );
+    }
+  }
 
   await createWindow();
 
