@@ -1,4 +1,4 @@
-import { Notification, Tray, nativeImage, type NativeImage } from 'electron';
+import { Menu, Notification, Tray, nativeImage, type NativeImage } from 'electron';
 import * as path from 'node:path';
 
 // Hardcoded mirror of backend-supervisor.ts:7. If the backend port ever
@@ -24,6 +24,15 @@ export interface TrayControllerOptions {
    *  implementer branches on this value and orchestrates POSTs /
    *  optimistic transitions via beginOptimistic / endOptimistic. */
   onLeftClick: (currentIcon: IconState) => void;
+
+  /** Right-click → context menu → "Открыть приложение". Caller is
+   *  expected to (re)create the main window if it has been closed. */
+  onShowApp: () => void;
+
+  /** Right-click → context menu → "Выход". Caller is expected to
+   *  invoke app.quit() so the existing before-quit shutdown chain
+   *  runs (graceful recording-stop, supervisor SIGTERM, tray.destroy). */
+  onQuit: () => void;
 }
 
 interface RecordingStatusPartial {
@@ -58,6 +67,12 @@ export class TrayController {
   private failedAlreadyNotified = false;
   private destroyed = false;
 
+  // Right-click context menu. Built once in init() and reused — the
+  // template doesn't depend on runtime state. We intentionally do NOT
+  // wire this through setContextMenu (see the 'click' comment in init):
+  // setContextMenu would intercept left-click on macOS too.
+  private contextMenu: Menu | null = null;
+
   constructor(private readonly opts: TrayControllerOptions) {}
 
   init(): void {
@@ -90,9 +105,23 @@ export class TrayController {
     this.tray.on('click', () => {
       // Left-click on macOS. We deliberately do NOT call setContextMenu
       // — that would intercept the left-click and open the menu, which
-      // is wired separately for right-click in #3.
+      // is wired separately for right-click below via popUpContextMenu.
       if (this.destroyed) return;
       this.opts.onLeftClick(this.currentIcon);
+    });
+
+    this.contextMenu = Menu.buildFromTemplate([
+      { label: 'Открыть приложение', click: () => this.opts.onShowApp() },
+      { type: 'separator' },
+      { label: 'Выход', click: () => this.opts.onQuit() },
+    ]);
+
+    this.tray.on('right-click', () => {
+      // Explicit popUp on the right-click event keeps left-click free
+      // for the start/stop action. setContextMenu would steal both.
+      if (this.destroyed) return;
+      if (this.tray === null || this.contextMenu === null) return;
+      this.tray.popUpContextMenu(this.contextMenu);
     });
 
     this.pollHandle = setInterval(() => {
@@ -167,6 +196,7 @@ export class TrayController {
     }
     this.idleImage = null;
     this.recordingImage = null;
+    this.contextMenu = null;
   }
 
   private async _poll(): Promise<void> {
