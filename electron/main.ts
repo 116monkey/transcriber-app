@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { BackendSupervisor } from './backend-supervisor';
 import { registerDialogHandlers } from './ipc/dialogs';
 import { registerIpcHandlers } from './ipc/health';
+import { TrayController } from './tray';
 import { IPC_CHANNELS } from './types';
 import type { BackendStatus } from './types';
 
@@ -18,6 +19,7 @@ const supervisor = new BackendSupervisor({
 });
 
 let mainWindow: BrowserWindow | null = null;
+let tray: TrayController | null = null;
 let cleanShutdownStarted = false;
 
 supervisor.on('status', (status: BackendStatus) => {
@@ -85,6 +87,19 @@ app.whenReady().then(async () => {
   registerIpcHandlers(supervisor);
   registerDialogHandlers(() => mainWindow);
   void supervisor.start();
+
+  // assetsDir resolves to <repo>/assets/tray in dev (projectRoot is the
+  // repo root via path.resolve(__dirname, '..', '..') — same binding the
+  // supervisor uses for backend/main.py and the .venv).
+  // TODO(phase-8): in packaged builds, assets live under
+  // process.resourcesPath (or app.getAppPath()'s neighbouring resources
+  // dir, depending on electron-builder layout). Revisit alongside the
+  // existing TODO(phase-8) markers in backend-supervisor.ts.
+  tray = new TrayController({
+    assetsDir: path.join(projectRoot, 'assets', 'tray'),
+  });
+  tray.init();
+
   await createWindow();
 
   app.on('activate', () => {
@@ -111,7 +126,13 @@ app.on('before-quit', (event) => {
   // Without this, the Python backend may not clean up CoreAudio
   // aggregates and leaves them as phantoms (backend cleans them on
   // next start, but leaving them is sloppy and surprising).
+  // TODO(phase-7.5 #3): this chain will be repackaged for the
+  // graceful-recording-stop teardown (GET /recording/status →
+  // POST /recording/stop if active → settle → supervisor.stop +
+  // globalShortcut.unregisterAll + tray.destroy). For #1, tray cleanup
+  // sits inside the existing finally to keep the diff atomic.
   void supervisor.stop().finally(() => {
+    tray?.destroy();
     app.quit();
   });
 });
