@@ -23,8 +23,8 @@ const STATE_LABEL: Record<BackendState, string> = {
 type Tab = 'recording' | 'queue' | 'models' | 'settings';
 
 const TAB_LABEL: Record<Tab, string> = {
-  recording: 'Запись',
-  queue: 'Очередь',
+  recording: 'Записать',
+  queue: 'Транскрибировать',
   models: 'Модели',
   settings: 'Настройки',
 };
