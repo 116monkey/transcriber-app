@@ -200,6 +200,7 @@ export interface QueueStoreValue {
   addFiles(filePaths: string[]): Promise<void>;
   confirmPending(jobIds: string[], params: ConfirmParams): Promise<void>;
   cancelPending(jobIds: string[]): Promise<void>;
+  cancelAwaiting(jobId: string, deleteSource: boolean): Promise<void>;
   deleteJob(jobId: string): Promise<void>;
   clearCompleted(): Promise<void>;
   selectJob(jobId: string | null): void;
@@ -297,6 +298,17 @@ export function QueueStoreProvider({ children }: { children: ReactNode }) {
     [refreshNow],
   );
 
+  const cancelAwaiting = useCallback(
+    async (jobId: string, deleteSource: boolean): Promise<void> => {
+      try {
+        await backend.cancelAwaiting(jobId, deleteSource);
+      } finally {
+        await refreshNow();
+      }
+    },
+    [refreshNow],
+  );
+
   const deleteJob = useCallback(
     async (jobId: string): Promise<void> => {
       try {
@@ -390,6 +402,7 @@ export function QueueStoreProvider({ children }: { children: ReactNode }) {
       addFiles,
       confirmPending,
       cancelPending,
+      cancelAwaiting,
       deleteJob,
       clearCompleted,
       selectJob,
@@ -403,6 +416,7 @@ export function QueueStoreProvider({ children }: { children: ReactNode }) {
       addFiles,
       confirmPending,
       cancelPending,
+      cancelAwaiting,
       deleteJob,
       clearCompleted,
       selectJob,

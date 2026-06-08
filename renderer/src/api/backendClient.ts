@@ -64,11 +64,13 @@ export const backend = {
     });
   },
 
-  cancelAwaiting(jobId: string): Promise<void> {
-    return request<void>({
-      method: 'DELETE',
-      path: `/jobs/${encodeURIComponent(jobId)}/cancel`,
-    });
+  cancelAwaiting(jobId: string, deleteSource = false): Promise<void> {
+    // When deleteSource=false the URL is identical to the pre-B1
+    // canonical form so existing callers (cancelPending) stay
+    // byte-for-byte compatible.
+    const base = `/jobs/${encodeURIComponent(jobId)}/cancel`;
+    const path = deleteSource ? `${base}?delete_source=true` : base;
+    return request<void>({ method: 'DELETE', path });
   },
 
   deleteJob(jobId: string): Promise<void> {

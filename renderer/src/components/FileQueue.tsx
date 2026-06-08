@@ -5,6 +5,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
+import { DeleteJobDialog } from './DeleteJobDialog';
 import { useQueueStore, type DropError } from '../store/queueStore';
 import { STATE_META, scenarioLabel } from '../lib/jobLabels';
 import type { JobState, JobSummary } from '../types/backend';
@@ -37,10 +38,15 @@ const ACCEPT_EXTENSIONS = [
   'opus',
 ];
 
-// Backend returns 409 on DELETE /jobs/{id} for active states. Only
-// terminal states show the × control. awaiting_confirmation is
-// cancelled via ConfirmationCard's "Отмена" button instead.
+// Per-row × is shown for states that can be removed without running
+// the ASR pipeline. Terminal (completed|failed) → DELETE /jobs/{id}
+// via deleteJob(). awaiting_confirmation → DELETE /jobs/{id}/cancel
+// via cancelAwaiting(), routed through DeleteJobDialog so the user
+// can also opt-in to deleting the underlying recording file. Active
+// states (queued|preprocessing|…) are still 409 on the backend and
+// have no × at all.
 const DELETABLE_STATES: ReadonlySet<JobState> = new Set<JobState>([
+  'awaiting_confirmation',
   'completed',
   'failed',
 ]);
@@ -53,6 +59,7 @@ export function FileQueue() {
     addFiles,
     selectJob,
     deleteJob,
+    cancelAwaiting,
     clearCompleted,
     dismissDropErrors,
   } = useQueueStore();
@@ -66,6 +73,11 @@ export function FileQueue() {
   // browser-sourced drags). Backend-side errors live in store.dropErrors;
   // FileQueue merges both for display. Cleared together via dismiss.
   const [localDropErrors, setLocalDropErrors] = useState<DropError[]>([]);
+
+  // Open DeleteJobDialog. null = closed. Awaiting jobs route through
+  // the dialog (with optional recording-file deletion) instead of the
+  // window.confirm path used for terminal jobs.
+  const [deleteDialogJob, setDeleteDialogJob] = useState<JobSummary | null>(null);
 
   // Without this, dropping a file *outside* the drop zone makes
   // Electron navigate the window to file://… . preventDefault on
@@ -173,6 +185,7 @@ export function FileQueue() {
   };
 
   return (
+    <>
     <section className="file-queue" aria-label="Очередь файлов">
       <div
         className={
@@ -252,18 +265,37 @@ export function FileQueue() {
         <div className="file-queue__empty">Пока пусто</div>
       ) : (
         <ul className="file-queue__list" role="list">
-          {displayJobs.map(job => (
-            <JobRow
-              key={job.job_id}
-              job={job}
-              selected={selectedJobId === job.job_id}
-              onSelect={() => selectJob(job.job_id)}
-              onDelete={() => void deleteJob(job.job_id)}
-            />
-          ))}
+          {displayJobs.map(job => {
+            const isAwaiting = job.state === 'awaiting_confirmation';
+            return (
+              <JobRow
+                key={job.job_id}
+                job={job}
+                selected={selectedJobId === job.job_id}
+                onSelect={() => selectJob(job.job_id)}
+                onDelete={
+                  isAwaiting
+                    ? () => setDeleteDialogJob(job)
+                    : () => void deleteJob(job.job_id)
+                }
+                confirmInline={!isAwaiting}
+              />
+            );
+          })}
         </ul>
       )}
     </section>
+    {deleteDialogJob !== null && (
+      <DeleteJobDialog
+        job={deleteDialogJob}
+        onConfirm={deleteSource => {
+          void cancelAwaiting(deleteDialogJob.job_id, deleteSource);
+          setDeleteDialogJob(null);
+        }}
+        onCancel={() => setDeleteDialogJob(null)}
+      />
+    )}
+    </>
   );
 }
 
@@ -272,9 +304,16 @@ interface JobRowProps {
   selected: boolean;
   onSelect: () => void;
   onDelete: () => void;
+  confirmInline?: boolean;
 }
 
-function JobRow({ job, selected, onSelect, onDelete }: JobRowProps) {
+function JobRow({
+  job,
+  selected,
+  onSelect,
+  onDelete,
+  confirmInline = true,
+}: JobRowProps) {
   // `created` is filtered out upstream — narrowing here is safe.
   const meta = STATE_META[job.state as Exclude<JobState, 'created'>];
   const canDelete = DELETABLE_STATES.has(job.state);
@@ -298,6 +337,10 @@ function JobRow({ job, selected, onSelect, onDelete }: JobRowProps) {
 
   const handleDeleteClick = (e: MouseEvent<HTMLButtonElement>): void => {
     e.stopPropagation();
+    if (!confirmInline) {
+      onDelete();
+      return;
+    }
     const ok = window.confirm(
       `Удалить задачу «${job.original_filename}»? Транскрипт будет удалён безвозвратно.`,
     );
