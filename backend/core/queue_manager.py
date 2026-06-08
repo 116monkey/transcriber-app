@@ -375,13 +375,19 @@ class QueueManager:
         return confirmed, skipped
 
     async def cancel_awaiting(
-        self, job_id: str
+        self, job_id: str, *, delete_source: bool = False
     ) -> Literal["ok", "not_found", "wrong_state"]:
         """Remove a job that's still awaiting user confirmation.
 
         Also deletes the copy under inputs/ when the job's file_path
         lives there. Files outside inputs/ are left alone (defensive —
         a stray Phase 3 job might reference an original location).
+
+        When delete_source=True, additionally removes the file when it
+        lives under recordings/. Both sides of the containment check
+        are .resolve()d — so a recording symlinked outside is NOT
+        removed, and macOS /var → /private/var doesn't trip the guard.
+
         Returns a string outcome (no raise) so the API layer can map
         cleanly to HTTP codes.
         """
@@ -401,6 +407,15 @@ class QueueManager:
             if file_is_in_inputs:
                 file_path.unlink(missing_ok=True)
 
+            if delete_source:
+                recordings_dir = storage.get_recordings_dir().resolve()
+                try:
+                    file_is_in_recordings = file_path.is_relative_to(recordings_dir)
+                except (OSError, ValueError):
+                    file_is_in_recordings = False
+                if file_is_in_recordings:
+                    file_path.unlink(missing_ok=True)
+
             del self._jobs[job_id]
             await asyncio.to_thread(self._persist_state)
             log_event(
@@ -409,6 +424,7 @@ class QueueManager:
                 {
                     "job_id": job_id,
                     "detected_scenario": job.detected_scenario,
+                    "delete_source": delete_source,
                 },
             )
             return "ok"

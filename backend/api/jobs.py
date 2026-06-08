@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
 from ..asr.ffmpeg_pipeline import FfmpegError
@@ -204,9 +204,13 @@ def get_job(job_id: str, request: Request) -> JobDetail:
 @router.delete(
     "/jobs/{job_id}/cancel", status_code=status.HTTP_204_NO_CONTENT
 )
-async def cancel_awaiting_job(job_id: str, request: Request) -> Response:
+async def cancel_awaiting_job(
+    job_id: str,
+    request: Request,
+    delete_source: bool = Query(False),
+) -> Response:
     manager = _get_manager(request)
-    outcome = await manager.cancel_awaiting(job_id)
+    outcome = await manager.cancel_awaiting(job_id, delete_source=delete_source)
     if outcome == "not_found":
         raise HTTPException(status_code=404, detail="job_not_found")
     if outcome == "wrong_state":
