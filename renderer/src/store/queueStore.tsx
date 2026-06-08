@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { backend, BackendError } from '../api/backendClient';
+import { DELETABLE_STATES } from '../lib/jobStates';
 import type {
   ConfirmParams,
   JobState,
@@ -68,6 +69,7 @@ const INITIAL_STATE: Readonly<State> = Object.freeze({
 type Action =
   | { type: 'jobs/set'; payload: JobSummary[] }
   | { type: 'jobs/clearCompleted' }
+  | { type: 'jobs/clearQueue' }
   | { type: 'select'; payload: string | null }
   | { type: 'transcript/set'; payload: { jobId: string; transcript: TranscriptDocument } }
   | {
@@ -155,6 +157,38 @@ function reducer(state: State, action: Action): State {
       return { ...state, jobs: remaining, selectedJobId, transcripts };
     }
 
+    case 'jobs/clearQueue': {
+      // Optimistic local drop of every deletable job
+      // (awaiting_confirmation, queued, completed, failed). Active
+      // states + created stay. The public clearQueue() wrapper
+      // follows up with backend.cancelAwaiting / backend.deleteJob
+      // calls and a refreshNow() so the next 'jobs/set' converges to
+      // backend truth.
+      const remaining = state.jobs.filter(
+        j => !DELETABLE_STATES.has(j.state),
+      );
+      if (remaining.length === state.jobs.length) return state;
+
+      const liveIds = new Set(remaining.map(j => j.job_id));
+      const selectedJobId =
+        state.selectedJobId && liveIds.has(state.selectedJobId)
+          ? state.selectedJobId
+          : null;
+
+      let transcripts = state.transcripts;
+      const cachedIds = Object.keys(transcripts);
+      const hasStale = cachedIds.some(id => !liveIds.has(id));
+      if (hasStale) {
+        const next: Record<string, TranscriptDocument> = {};
+        for (const id of cachedIds) {
+          if (liveIds.has(id)) next[id] = transcripts[id];
+        }
+        transcripts = next;
+      }
+
+      return { ...state, jobs: remaining, selectedJobId, transcripts };
+    }
+
     case 'select': {
       if (state.selectedJobId === action.payload) return state;
       return { ...state, selectedJobId: action.payload };
@@ -203,6 +237,7 @@ export interface QueueStoreValue {
   cancelAwaiting(jobId: string, deleteSource: boolean): Promise<void>;
   deleteJob(jobId: string): Promise<void>;
   clearCompleted(): Promise<void>;
+  clearQueue(): Promise<void>;
   selectJob(jobId: string | null): void;
   loadTranscript(jobId: string): Promise<void>;
   renameSpeaker(jobId: string, speakerId: string, displayName: string): Promise<void>;
@@ -331,6 +366,29 @@ export function QueueStoreProvider({ children }: { children: ReactNode }) {
     await refreshNow();
   }, [refreshNow]);
 
+  const clearQueue = useCallback(async (): Promise<void> => {
+    const targets = stateRef.current.jobs.filter(j =>
+      DELETABLE_STATES.has(j.state),
+    );
+    if (targets.length === 0) return;
+    const awaitingIds: string[] = [];
+    const restIds: string[] = [];
+    for (const j of targets) {
+      if (j.state === 'awaiting_confirmation') awaitingIds.push(j.job_id);
+      else restIds.push(j.job_id);
+    }
+    dispatch({ type: 'jobs/clearQueue' });
+    await Promise.allSettled([
+      ...restIds.map(id => backend.deleteJob(id)),
+      // No second arg → delete_source=false. Same form as
+      // cancelPending (queueStore.tsx) — recording files on disk
+      // are not removed by the "clear queue" bulk action.
+      ...awaitingIds.map(id => backend.cancelAwaiting(id)),
+    ]);
+    if (!isMountedRef.current) return;
+    await refreshNow();
+  }, [refreshNow]);
+
   const selectJob = useCallback((jobId: string | null): void => {
     dispatch({ type: 'select', payload: jobId });
   }, []);
@@ -405,6 +463,7 @@ export function QueueStoreProvider({ children }: { children: ReactNode }) {
       cancelAwaiting,
       deleteJob,
       clearCompleted,
+      clearQueue,
       selectJob,
       loadTranscript,
       renameSpeaker,
@@ -419,6 +478,7 @@ export function QueueStoreProvider({ children }: { children: ReactNode }) {
       cancelAwaiting,
       deleteJob,
       clearCompleted,
+      clearQueue,
       selectJob,
       loadTranscript,
       renameSpeaker,

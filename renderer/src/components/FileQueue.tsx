@@ -5,8 +5,10 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
+import { ClearQueueDialog } from './ClearQueueDialog';
 import { DeleteJobDialog } from './DeleteJobDialog';
 import { useQueueStore, type DropError } from '../store/queueStore';
+import { DELETABLE_STATES } from '../lib/jobStates';
 import { STATE_META, scenarioLabel } from '../lib/jobLabels';
 import type { JobState, JobSummary } from '../types/backend';
 import './FileQueue.css';
@@ -38,24 +40,6 @@ const ACCEPT_EXTENSIONS = [
   'opus',
 ];
 
-// Per-row × is shown for states that can be removed without running
-// the ASR pipeline. queued/completed/failed → DELETE /jobs/{id} via
-// deleteJob(); backend accepts queued (not in _ACTIVE_STATES) and
-// leaves the source file alone — only transcript_path, if any, is
-// unlinked, and the worker_loop skips a job_id that's gone from
-// _jobs by the time it's pulled off asyncio.Queue.
-// awaiting_confirmation → DELETE /jobs/{id}/cancel via
-// DeleteJobDialog so the user can also opt-in to deleting the
-// underlying recording file. Active states (preprocessing |
-// transcribing | diarization | post_processing | exporting) are
-// 409 on the backend and have no × at all.
-const DELETABLE_STATES: ReadonlySet<JobState> = new Set<JobState>([
-  'awaiting_confirmation',
-  'queued',
-  'completed',
-  'failed',
-]);
-
 export function FileQueue() {
   const {
     jobs,
@@ -66,6 +50,7 @@ export function FileQueue() {
     deleteJob,
     cancelAwaiting,
     clearCompleted,
+    clearQueue,
     dismissDropErrors,
   } = useQueueStore();
 
@@ -83,6 +68,7 @@ export function FileQueue() {
   // the dialog (with optional recording-file deletion) instead of the
   // window.confirm path used for terminal jobs.
   const [deleteDialogJob, setDeleteDialogJob] = useState<JobSummary | null>(null);
+  const [clearDialogOpen, setClearDialogOpen] = useState(false);
 
   // Without this, dropping a file *outside* the drop zone makes
   // Electron navigate the window to file://… . preventDefault on
@@ -178,6 +164,10 @@ export function FileQueue() {
   const hasTerminal = jobs.some(
     j => j.state === 'completed' || j.state === 'failed',
   );
+  const clearableCount = jobs.reduce(
+    (n, j) => (DELETABLE_STATES.has(j.state) ? n + 1 : n),
+    0,
+  );
 
   const handleClearCompleted = (): void => {
     // Mirrors the per-row delete confirm (JobRow.handleDeleteClick) —
@@ -255,16 +245,27 @@ export function FileQueue() {
 
       <div className="file-queue__list-header">
         <span>Очередь</span>
-        {hasTerminal && (
+        <div className="file-queue__list-header-actions">
           <button
             type="button"
             className="file-queue__clear-completed"
-            onClick={handleClearCompleted}
-            title="Удалить из очереди все завершённые и неудачные задачи"
+            onClick={() => setClearDialogOpen(true)}
+            disabled={clearableCount === 0}
+            title="Удалить всё из очереди, кроме идущей сейчас транскрибации"
           >
-            Очистить завершённые
+            Очистить очередь
           </button>
-        )}
+          {hasTerminal && (
+            <button
+              type="button"
+              className="file-queue__clear-completed"
+              onClick={handleClearCompleted}
+              title="Удалить из очереди все завершённые и неудачные задачи"
+            >
+              Очистить завершённые
+            </button>
+          )}
+        </div>
       </div>
       {visibleJobs.length === 0 ? (
         <div className="file-queue__empty">Пока пусто</div>
@@ -298,6 +299,16 @@ export function FileQueue() {
           setDeleteDialogJob(null);
         }}
         onCancel={() => setDeleteDialogJob(null)}
+      />
+    )}
+    {clearDialogOpen && (
+      <ClearQueueDialog
+        count={clearableCount}
+        onConfirm={() => {
+          void clearQueue();
+          setClearDialogOpen(false);
+        }}
+        onCancel={() => setClearDialogOpen(false)}
       />
     )}
     </>
