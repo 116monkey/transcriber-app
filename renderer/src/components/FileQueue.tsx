@@ -147,6 +147,15 @@ export function FileQueue() {
   };
 
   const visibleJobs = jobs.filter(j => j.state !== 'created');
+  // Display-only newest-first. The canonical order remains backend's
+  // GET /jobs (ascending by created_at, queue_manager.list_jobs) and
+  // queueStore mirrors it positionally (jobsListEqual). Reversal here
+  // does NOT touch the worker — it pulls from an independent
+  // asyncio.Queue populated in submit()/confirm_jobs() order
+  // (queue_manager.py), not from list_jobs. Future consumers (debug
+  // tooling, tests) that hit the API directly still see chronology in
+  // ascending order.
+  const displayJobs = [...visibleJobs].reverse();
   const combinedErrors: DropError[] = [...dropErrors, ...localDropErrors];
   const dropActive = dragDepth > 0;
   const hasTerminal = jobs.some(
@@ -243,7 +252,7 @@ export function FileQueue() {
         <div className="file-queue__empty">Пока пусто</div>
       ) : (
         <ul className="file-queue__list" role="list">
-          {visibleJobs.map(job => (
+          {displayJobs.map(job => (
             <JobRow
               key={job.job_id}
               job={job}
