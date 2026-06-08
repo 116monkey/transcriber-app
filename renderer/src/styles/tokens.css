@@ -18,6 +18,12 @@
   --color-pending:          #af52de;
   --color-neutral:          #86868b;
 
+  /* Overlay — light default.
+     Scrim sits between page content and an elevated modal surface
+     (e.g. dialogs at --z-modal). Black-with-alpha so it darkens
+     whatever is behind, independent of surface color. */
+  --color-scrim:            rgba(0, 0, 0, 0.5);
+
   /* Spacing */
   --space-1: 4px;
   --space-2: 8px;
@@ -78,6 +84,8 @@
     --color-info:           #4a9eff;
     --color-pending:        #bf5af2;
     --color-neutral:        #888888;
+
+    --color-scrim:          rgba(0, 0, 0, 0.5);
 
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
     --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
