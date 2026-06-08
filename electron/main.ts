@@ -417,6 +417,26 @@ async function handleTrayClick(currentIcon: IconState): Promise<void> {
 }
 
 app.whenReady().then(async () => {
+  // openAsHidden only takes effect in tandem with openAtLogin:true, so
+  // with the dev default (openAtLogin:false) this is inert — it just
+  // seeds the LoginItem registry for Phase 8 packaging, where the .app
+  // bundle will flip openAtLogin on. The read-back + log lets a manual
+  // dev run confirm the registry actually accepted the settings.
+  app.setLoginItemSettings({ openAtLogin: false, openAsHidden: true });
+  const loginSettings = app.getLoginItemSettings();
+  console.log('[autostart]', {
+    openAtLogin: loginSettings.openAtLogin,
+    openAsHidden: loginSettings.openAsHidden,
+    wasOpenedAsHidden: loginSettings.wasOpenedAsHidden,
+    wasOpenedAtLogin: loginSettings.wasOpenedAtLogin,
+  });
+  // --hidden is an intentional dev affordance: in dev there is no .app
+  // and macOS never sets wasOpenedAsHidden, so the hidden branch would
+  // otherwise be untestable. Harmless in prod (never passed).
+  const startHidden =
+    loginSettings.wasOpenedAsHidden || process.argv.includes('--hidden');
+  console.log('[autostart] startHidden:', startHidden);
+
   registerIpcHandlers(supervisor);
   registerDialogHandlers(() => mainWindow);
   void supervisor.start();
@@ -479,7 +499,11 @@ app.whenReady().then(async () => {
     }
   }
 
-  await createWindow();
+  if (!startHidden) {
+    await createWindow();
+  } else {
+    console.log('[autostart] window skipped');
+  }
 
   app.on('activate', () => {
     // Dock-click on macOS. showMainWindow handles both branches
