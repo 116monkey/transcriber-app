@@ -39,14 +39,19 @@ const ACCEPT_EXTENSIONS = [
 ];
 
 // Per-row × is shown for states that can be removed without running
-// the ASR pipeline. Terminal (completed|failed) → DELETE /jobs/{id}
-// via deleteJob(). awaiting_confirmation → DELETE /jobs/{id}/cancel
-// via cancelAwaiting(), routed through DeleteJobDialog so the user
-// can also opt-in to deleting the underlying recording file. Active
-// states (queued|preprocessing|…) are still 409 on the backend and
-// have no × at all.
+// the ASR pipeline. queued/completed/failed → DELETE /jobs/{id} via
+// deleteJob(); backend accepts queued (not in _ACTIVE_STATES) and
+// leaves the source file alone — only transcript_path, if any, is
+// unlinked, and the worker_loop skips a job_id that's gone from
+// _jobs by the time it's pulled off asyncio.Queue.
+// awaiting_confirmation → DELETE /jobs/{id}/cancel via
+// DeleteJobDialog so the user can also opt-in to deleting the
+// underlying recording file. Active states (preprocessing |
+// transcribing | diarization | post_processing | exporting) are
+// 409 on the backend and have no × at all.
 const DELETABLE_STATES: ReadonlySet<JobState> = new Set<JobState>([
   'awaiting_confirmation',
+  'queued',
   'completed',
   'failed',
 ]);
@@ -307,6 +312,14 @@ interface JobRowProps {
   confirmInline?: boolean;
 }
 
+function confirmCopyFor(job: JobSummary): string {
+  // Only `completed` has a transcript on disk; queued/failed don't.
+  if (job.state === 'completed') {
+    return `Удалить задачу «${job.original_filename}»? Транскрипт будет удалён безвозвратно.`;
+  }
+  return `Убрать задачу «${job.original_filename}» из очереди?`;
+}
+
 function JobRow({
   job,
   selected,
@@ -341,9 +354,7 @@ function JobRow({
       onDelete();
       return;
     }
-    const ok = window.confirm(
-      `Удалить задачу «${job.original_filename}»? Транскрипт будет удалён безвозвратно.`,
-    );
+    const ok = window.confirm(confirmCopyFor(job));
     if (ok) onDelete();
   };
 
