@@ -110,12 +110,14 @@ export function Settings(): JSX.Element {
     exportFolder,
     loaded,
     debugTapTrace,
+    recordingsDir,
     serverLoaded,
     serverError,
     setPreset,
     setLanguage,
     setExportFolder,
     setDebugTapTrace,
+    setRecordingsDir,
   } = useSettingsStore();
   const { caps, error: capsError } = useCapabilities();
 
@@ -224,6 +226,23 @@ export function Settings(): JSX.Element {
     setExportFolder('');
   }, [setExportFolder]);
 
+  // Recordings folder — server-backed (unlike exportFolder which lives
+  // in localStorage). Empty string = backend default. The picker only
+  // returns absolute paths; "Очистить" sends "" to reset to default.
+  const onPickRecordingsDir = useCallback(async (): Promise<void> => {
+    const current = recordingsDir ?? '';
+    const result = await window.api.showOpenDialog({
+      properties: ['openDirectory'],
+      defaultPath: current !== '' ? current : undefined,
+    });
+    if (result.canceled || result.filePaths.length === 0) return;
+    void setRecordingsDir(result.filePaths[0]);
+  }, [recordingsDir, setRecordingsDir]);
+
+  const onClearRecordingsDir = useCallback((): void => {
+    void setRecordingsDir('');
+  }, [setRecordingsDir]);
+
   if (!loaded) {
     return (
       <section className="settings" role="status">
@@ -281,6 +300,59 @@ export function Settings(): JSX.Element {
       <div className="settings__section">
         <h3 className="settings__section-title">Модели</h3>
         <ModelManagerPanel embedded />
+      </div>
+
+      <div className="settings__section">
+        <h3 className="settings__section-title">Запись</h3>
+        {!serverLoaded && serverError !== null ? (
+          <p className="settings__error" role="status">
+            Не удалось получить настройки от backend.
+          </p>
+        ) : (
+          <>
+            <div className="settings__row">
+              <label
+                className="settings__label"
+                htmlFor="settings-recordings-dir"
+              >
+                Папка записей
+              </label>
+              <div className="settings__folder-controls">
+                <input
+                  id="settings-recordings-dir"
+                  type="text"
+                  className="settings__control settings__folder-input"
+                  value={recordingsDir ?? ''}
+                  placeholder="По умолчанию — папка приложения"
+                  readOnly
+                />
+                <button
+                  type="button"
+                  className="settings__button"
+                  onClick={() => void onPickRecordingsDir()}
+                  disabled={!serverLoaded}
+                >
+                  Выбрать…
+                </button>
+                {recordingsDir !== null && recordingsDir !== '' && (
+                  <button
+                    type="button"
+                    className="settings__button"
+                    onClick={onClearRecordingsDir}
+                    disabled={!serverLoaded}
+                  >
+                    Очистить
+                  </button>
+                )}
+              </div>
+            </div>
+            <p className="settings__hint">
+              Действует только для новых записей. Старые файлы остаются на
+              прежнем месте. Если папка будет недоступна в момент записи —
+              приложение сообщит об этом и не начнёт запись.
+            </p>
+          </>
+        )}
       </div>
 
       <div className="settings__section">

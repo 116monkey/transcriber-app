@@ -271,6 +271,17 @@ export interface Capabilities {
 export interface AppSettings {
   app_settings_version: number;       // backend default 1
   debug_tap_trace: boolean;           // backend StrictBool, default false
+  /**
+   * Empty string means "use the backend default" (resolved server-side
+   * via storage.get_effective_recordings_dir()). Non-empty MUST be an
+   * absolute path — the backend's pydantic field_validator rejects
+   * relative paths at PATCH time. Existence/writability is NOT checked
+   * on PATCH (allows pre-configuring for an external drive that's
+   * currently unplugged); checked at start-of-recording instead, where
+   * a missing custom dir surfaces as HTTP 503 with
+   * detail.error === "recordings_dir_unavailable".
+   */
+  recordings_dir: string;
 }
 
 /**
@@ -280,6 +291,8 @@ export interface AppSettings {
  */
 export interface AppSettingsPatch {
   debug_tap_trace?: boolean;
+  /** Empty string resets to default; absolute paths only. See AppSettings. */
+  recordings_dir?: string;
 }
 
 // --- Diagnostics (GET /diagnostics/bundle) ---

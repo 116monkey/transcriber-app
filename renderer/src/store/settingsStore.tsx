@@ -40,6 +40,7 @@ interface State {
   exportFolder: string;
   loaded: boolean;
   debugTapTrace: boolean | null;
+  recordingsDir: string | null;
   serverLoaded: boolean;
   serverError: string | null;
 }
@@ -56,6 +57,7 @@ const INITIAL_STATE: Readonly<State> = Object.freeze({
   exportFolder: '',
   loaded: false,
   debugTapTrace: null,
+  recordingsDir: null,
   serverLoaded: false,
   serverError: null,
 });
@@ -68,6 +70,7 @@ type Action =
   | { type: 'LOAD_SERVER_SETTINGS_OK'; payload: AppSettings }
   | { type: 'LOAD_SERVER_SETTINGS_FAIL'; payload: string }
   | { type: 'SET_DEBUG_TAP_TRACE'; payload: boolean }
+  | { type: 'SET_RECORDINGS_DIR'; payload: string }
   | { type: 'SET_SERVER_ERROR'; payload: string | null };
 
 function reducer(state: State, action: Action): State {
@@ -100,17 +103,26 @@ function reducer(state: State, action: Action): State {
       if (state.exportFolder === action.payload) return state;
       return { ...state, exportFolder: action.payload };
     case 'LOAD_SERVER_SETTINGS_OK': {
-      const next = action.payload.debug_tap_trace;
+      const nextTap = action.payload.debug_tap_trace;
+      // Defensive read for the transitional dev case where the renderer
+      // has been rebuilt with the new field but the backend hasn't yet
+      // — old backend returns AppSettings without `recordings_dir`,
+      // which arrives as `undefined`. Coerce to '' so the reducer
+      // contract (`string`) holds. After the matching backend ships
+      // this branch never fires.
+      const nextDir = action.payload.recordings_dir ?? '';
       if (
         state.serverLoaded &&
-        state.debugTapTrace === next &&
+        state.debugTapTrace === nextTap &&
+        state.recordingsDir === nextDir &&
         state.serverError === null
       ) {
         return state;
       }
       return {
         ...state,
-        debugTapTrace: next,
+        debugTapTrace: nextTap,
+        recordingsDir: nextDir,
         serverLoaded: true,
         serverError: null,
       };
@@ -123,6 +135,9 @@ function reducer(state: State, action: Action): State {
     case 'SET_DEBUG_TAP_TRACE':
       if (state.debugTapTrace === action.payload) return state;
       return { ...state, debugTapTrace: action.payload };
+    case 'SET_RECORDINGS_DIR':
+      if (state.recordingsDir === action.payload) return state;
+      return { ...state, recordingsDir: action.payload };
     case 'SET_SERVER_ERROR':
       if (state.serverError === action.payload) return state;
       return { ...state, serverError: action.payload };
@@ -189,6 +204,7 @@ export interface SettingsStoreValue {
   loaded: boolean;
 
   debugTapTrace: boolean | null;
+  recordingsDir: string | null;
   serverLoaded: boolean;
   serverError: string | null;
 
@@ -196,6 +212,7 @@ export interface SettingsStoreValue {
   setLanguage(language: Language): void;
   setExportFolder(path: string): void;
   setDebugTapTrace(next: boolean): Promise<void>;
+  setRecordingsDir(next: string): Promise<void>;
 }
 
 function formatBackendError(e: unknown): string {
@@ -314,6 +331,31 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // Mirrors setDebugTapTrace: optimistic update + revert on failure.
+  // Empty string is a valid value — backend treats it as "reset to
+  // default". The backend's pydantic validator rejects relative paths;
+  // we don't pre-validate on the client because the directory picker
+  // only returns absolute paths and the "Очистить" button passes ""
+  // explicitly. A 422 from the validator surfaces via serverError.
+  const setRecordingsDir = useCallback(async (next: string): Promise<void> => {
+    const prev = stateRef.current.recordingsDir;
+    if (prev === null) {
+      console.warn(
+        '[settingsStore] setRecordingsDir called before server settings loaded; ignoring',
+      );
+      return;
+    }
+    dispatch({ type: 'SET_RECORDINGS_DIR', payload: next });
+    try {
+      const resp = await settingsServer.patchSettings({ recordings_dir: next });
+      dispatch({ type: 'SET_RECORDINGS_DIR', payload: resp.recordings_dir ?? '' });
+      dispatch({ type: 'SET_SERVER_ERROR', payload: null });
+    } catch (e: unknown) {
+      dispatch({ type: 'SET_RECORDINGS_DIR', payload: prev });
+      dispatch({ type: 'SET_SERVER_ERROR', payload: formatBackendError(e) });
+    }
+  }, []);
+
   const value = useMemo<SettingsStoreValue>(
     () => ({
       preset: state.preset,
@@ -321,14 +363,23 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       exportFolder: state.exportFolder,
       loaded: state.loaded,
       debugTapTrace: state.debugTapTrace,
+      recordingsDir: state.recordingsDir,
       serverLoaded: state.serverLoaded,
       serverError: state.serverError,
       setPreset,
       setLanguage,
       setExportFolder,
       setDebugTapTrace,
+      setRecordingsDir,
     }),
-    [state, setPreset, setLanguage, setExportFolder, setDebugTapTrace],
+    [
+      state,
+      setPreset,
+      setLanguage,
+      setExportFolder,
+      setDebugTapTrace,
+      setRecordingsDir,
+    ],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
