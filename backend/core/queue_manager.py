@@ -383,10 +383,13 @@ class QueueManager:
         lives there. Files outside inputs/ are left alone (defensive —
         a stray Phase 3 job might reference an original location).
 
-        When delete_source=True, additionally removes the file when it
-        lives under recordings/. Both sides of the containment check
-        are .resolve()d — so a recording symlinked outside is NOT
-        removed, and macOS /var → /private/var doesn't trip the guard.
+        When delete_source=True, additionally removes the file IFF the
+        job originated from /recording/stop (recording_mode is not
+        None). Provenance-based, not geometric: decoupled from the
+        current AppSettings.recordings_dir value, so a later folder
+        change cannot leak old recordings, and tight regardless of how
+        broad the user makes that setting. Upload jobs
+        (recording_mode == None) are never touched even with the flag.
 
         Returns a string outcome (no raise) so the API layer can map
         cleanly to HTTP codes.
@@ -407,14 +410,8 @@ class QueueManager:
             if file_is_in_inputs:
                 file_path.unlink(missing_ok=True)
 
-            if delete_source:
-                recordings_dir = storage.get_recordings_dir().resolve()
-                try:
-                    file_is_in_recordings = file_path.is_relative_to(recordings_dir)
-                except (OSError, ValueError):
-                    file_is_in_recordings = False
-                if file_is_in_recordings:
-                    file_path.unlink(missing_ok=True)
+            if delete_source and job.recording_mode is not None:
+                file_path.unlink(missing_ok=True)
 
             del self._jobs[job_id]
             await asyncio.to_thread(self._persist_state)

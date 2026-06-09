@@ -22,7 +22,7 @@ import logging
 import threading
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, StrictBool, field_validator
 
 from .atomic_io import atomic_write_text
 from .logging_setup import get_logger, log_event
@@ -35,12 +35,36 @@ class AppSettings(BaseModel):
 
     app_settings_version: int = 1
     debug_tap_trace: StrictBool = False
+    # Empty string means "use the default RECORDINGS_DIR from storage.py".
+    # Resolution happens lazily in storage.get_effective_recordings_dir();
+    # existence/writability check happens in api/recording.py at
+    # start-of-recording — we never silently create custom dirs.
+    recordings_dir: str = ""
+
+    @field_validator("recordings_dir")
+    @classmethod
+    def _validate_recordings_dir(cls, v: str) -> str:
+        if v == "":
+            return v
+        if not Path(v).is_absolute():
+            raise ValueError("recordings_dir must be an absolute path or empty string")
+        return v
 
 
 class AppSettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     debug_tap_trace: StrictBool | None = None
+    recordings_dir: str | None = None
+
+    @field_validator("recordings_dir")
+    @classmethod
+    def _validate_recordings_dir(cls, v: str | None) -> str | None:
+        if v is None or v == "":
+            return v
+        if not Path(v).is_absolute():
+            raise ValueError("recordings_dir must be an absolute path or empty string")
+        return v
 
 
 class AppSettingsManager:

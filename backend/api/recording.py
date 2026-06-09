@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -96,14 +97,50 @@ def _get_manager(request: Request) -> QueueManager:
 # ---- helpers -------------------------------------------------------
 
 
+class _RecordingsDirUnavailable(Exception):
+    """Custom recordings_dir from AppSettings is missing or not writable.
+
+    Raised by _output_path_for() BEFORE any HAL work; mapped to HTTP
+    503 in start_recording() so the renderer surfaces a Russian
+    message in the standard `lastError` path (recording.py:185-247
+    pattern).
+    """
+
+    def __init__(self, path: str, message: str) -> None:
+        super().__init__(message)
+        self.path = path
+        self.message = message
+
+
 def _now_filename_stamp() -> str:
     return datetime.now().strftime("%Y-%m-%d-%H%M%S")
 
 
 def _output_path_for(mode: RecordingMode) -> Path:
+    """Resolve target dir + build a unique filename inside it.
+
+    The default RECORDINGS_DIR is auto-created at backend boot by
+    storage.ensure_app_dirs(); a custom dir (from AppSettings) MUST
+    exist and be writable — we NEVER create it silently. A missing /
+    non-writable dir raises _RecordingsDirUnavailable, mapped to 503 by
+    start_recording() below.
+    """
+    effective_dir = storage.get_effective_recordings_dir()
+    if not effective_dir.exists() or not effective_dir.is_dir():
+        raise _RecordingsDirUnavailable(
+            str(effective_dir),
+            f"Папка для записей не найдена: {effective_dir}. "
+            "Откройте Настройки и выберите существующую папку.",
+        )
+    if not os.access(str(effective_dir), os.W_OK):
+        raise _RecordingsDirUnavailable(
+            str(effective_dir),
+            f"Папка для записей недоступна для записи: {effective_dir}. "
+            "Откройте Настройки и выберите другую папку.",
+        )
     prefix = "online" if mode == RecordingMode.ONLINE_MEETING else "in-person"
     name = f"{prefix}-{_now_filename_stamp()}.wav"
-    return storage.unique_path(storage.get_recordings_dir(), name)
+    return storage.unique_path(effective_dir, name)
 
 
 def _status_response(s: RecorderStatus) -> RecordingStatusResponse:
@@ -164,7 +201,26 @@ def start_recording(
     manager = _get_manager(request)
 
     mode = RecordingMode(payload.mode)
-    output_path = _output_path_for(mode)
+    try:
+        output_path = _output_path_for(mode)
+    except _RecordingsDirUnavailable as exc:
+        # Resolved BEFORE set_recording_active so 503 doesn't briefly
+        # raise/clear the queue-pause flag for a request that never
+        # touched HAL.
+        log_event(
+            logger,
+            "recording_start_recordings_dir_unavailable",
+            {"path": exc.path, "message": exc.message},
+            level=logging.WARNING,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "recordings_dir_unavailable",
+                "path": exc.path,
+                "message": exc.message,
+            },
+        ) from exc
 
     # The flag means "is recording in progress?", not "did this request
     # succeed?". We may ONLY clear it when WE were the ones who put it

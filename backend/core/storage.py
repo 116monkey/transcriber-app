@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import app_settings as _app_settings_module
 from .config import APP_SUPPORT_DIR, LOGS_DIR
 
 INPUTS_DIR = APP_SUPPORT_DIR / "inputs"
@@ -43,6 +44,24 @@ def get_inputs_dir() -> Path:
 
 
 def get_recordings_dir() -> Path:
+    return RECORDINGS_DIR
+
+
+def get_effective_recordings_dir() -> Path:
+    """Resolve the active recordings target.
+
+    Returns the user-configured AppSettings.recordings_dir when set
+    (non-empty), otherwise the default RECORDINGS_DIR. Does NOT verify
+    existence or writability — that's api/recording.py's responsibility
+    at start-of-recording. The default dir is always created by
+    ensure_app_dirs(); custom dirs must be provisioned by the user.
+
+    Returns RECORDINGS_DIR when AppSettings has not been loaded yet
+    (set_global not called) — safe fallback during early startup.
+    """
+    snapshot = _app_settings_module.get_current()
+    if snapshot is not None and snapshot.recordings_dir:
+        return Path(snapshot.recordings_dir)
     return RECORDINGS_DIR
 
 

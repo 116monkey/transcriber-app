@@ -1,16 +1,17 @@
 """Smoke for QueueManager.cancel_awaiting(delete_source=...).
 
-Validates the recordings/ cleanup branch added in B1 without touching
-ffmpeg/mlx (use_mock_engine=True). Three cases:
+Validates the provenance-based delete guard without touching
+ffmpeg/mlx (use_mock_engine=True). Four cases:
 
   1. inputs/foo.wav, delete_source=False     -> outcome "ok", file gone
      (BYTE-FOR-BYTE preservation of pre-B1 behaviour).
-  2. recordings/bar.wav:
-     2a. delete_source=False                 -> "ok", file kept.
-     2b. delete_source=True                  -> "ok", file gone.
-  3. recordings/link.wav  ->  <outside>/target.wav  (symlink leaving
-     recordings/), delete_source=True        -> "ok", target intact,
-     symlink intact (guard sees resolved target outside recordings/).
+  2a. recordings/bar.wav, delete_source=False -> "ok", file kept.
+  2b. recordings/bar.wav, delete_source=True, recording_mode set
+                                              -> "ok", file gone.
+  3.  recordings/baz.wav, delete_source=True, recording_mode=None
+                                              -> "ok", file kept
+      (positive provenance guarantee: upload-origin files are never
+      touched even with the flag, regardless of on-disk location).
 
 Exit codes:
     0 - all green.
@@ -57,7 +58,13 @@ def _override_storage(root: Path) -> None:
         d.mkdir(parents=True, exist_ok=True)
 
 
-def _make_awaiting(mgr, *, file_path: Path, job_id: str) -> None:
+def _make_awaiting(
+    mgr,
+    *,
+    file_path: Path,
+    job_id: str,
+    recording_mode: str | None = None,
+) -> None:
     from backend.core.queue_manager import Job
     now = "2026-06-08T00:00:00.000+00:00"
     mgr._jobs[job_id] = Job(
@@ -70,6 +77,7 @@ def _make_awaiting(mgr, *, file_path: Path, job_id: str) -> None:
         failure_reason=None,
         created_at=now,
         updated_at=now,
+        recording_mode=recording_mode,
     )
 
 
@@ -104,34 +112,35 @@ async def _run() -> list[_Case]:
             f"outcome={outcome!r} exists={f2.exists()}",
         ))
 
-        # ---- Case 2b: recordings/ with flag - removed ----
-        _make_awaiting(mgr, file_path=f2, job_id="job-2b")
+        # ---- Case 2b: recordings/ with flag, recording_mode set - removed ----
+        f2.write_bytes(b"x")  # case 2a left it present; recreate explicitly
+        _make_awaiting(
+            mgr,
+            file_path=f2,
+            job_id="job-2b",
+            recording_mode="online_meeting",
+        )
         outcome = await mgr.cancel_awaiting("job-2b", delete_source=True)
         ok = outcome == "ok" and not f2.exists()
         results.append(_Case(
-            "case2b: recordings/, delete_source=True -> file removed",
+            "case2b: recordings/, delete_source=True, recording_mode set -> file removed",
             ok,
             f"outcome={outcome!r} exists={f2.exists()}",
         ))
 
-        # ---- Case 3: symlink in recordings/ -> outside, flag=True ----
-        outside_dir = storage.RECORDINGS_DIR.parent / "outside"
-        outside_dir.mkdir(parents=True, exist_ok=True)
-        target = outside_dir / "target.wav"
-        target.write_bytes(b"x")
-        link = storage.RECORDINGS_DIR / "case3-link.wav"
-        link.symlink_to(target)
-        _make_awaiting(mgr, file_path=link, job_id="job-3")
+        # ---- Case 3: recordings/ with flag, recording_mode=None - kept ----
+        # Positive provenance guarantee: even with delete_source=True,
+        # upload-origin files (no recording provenance) are never
+        # touched regardless of on-disk location.
+        f3 = storage.RECORDINGS_DIR / "case3.wav"
+        f3.write_bytes(b"x")
+        _make_awaiting(mgr, file_path=f3, job_id="job-3", recording_mode=None)
         outcome = await mgr.cancel_awaiting("job-3", delete_source=True)
-        ok = (
-            outcome == "ok"
-            and target.exists()
-            and link.is_symlink()
-        )
+        ok = outcome == "ok" and f3.exists()
         results.append(_Case(
-            "case3: recordings/symlink->outside, flag -> target & symlink both intact",
+            "case3: recordings/, delete_source=True, recording_mode=None -> file kept",
             ok,
-            f"outcome={outcome!r} target={target.exists()} link={link.is_symlink()}",
+            f"outcome={outcome!r} exists={f3.exists()}",
         ))
     finally:
         await mgr.stop()
