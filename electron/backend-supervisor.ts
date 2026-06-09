@@ -14,6 +14,16 @@ const MAX_AUTO_RETRIES = 1;
 export interface BackendSupervisorOptions {
   projectRoot: string;
   pythonPathOverride?: string;
+  // When isPackaged===true, the supervisor runs the PyInstaller binary
+  // at <resourcesPath>/backend/TranscriberBackend instead of
+  // `python backend/main.py`, sets FFMPEG_PATH to
+  // <resourcesPath>/ffmpeg/ffmpeg (consumed by backend's
+  // ffmpeg_resolver), and writes the electron-side log to
+  // <userDataPath>/logs/electron-backend.log. All three fields are
+  // ignored when isPackaged is false / undefined.
+  isPackaged?: boolean;
+  resourcesPath?: string;
+  userDataPath?: string;
 }
 
 type Phase = 'idle' | 'starting' | 'running';
@@ -27,6 +37,9 @@ export interface BackendSupervisor {
 export class BackendSupervisor extends EventEmitter {
   private readonly projectRoot: string;
   private readonly pythonPathOverride: string | undefined;
+  private readonly isPackaged: boolean;
+  private readonly resourcesPath: string | undefined;
+  private readonly userDataPath: string | undefined;
 
   private state: BackendState = 'starting';
   private lastError: string | null = null;
@@ -46,6 +59,9 @@ export class BackendSupervisor extends EventEmitter {
     super();
     this.projectRoot = options.projectRoot;
     this.pythonPathOverride = options.pythonPathOverride;
+    this.isPackaged = options.isPackaged === true;
+    this.resourcesPath = options.resourcesPath;
+    this.userDataPath = options.userDataPath;
   }
 
   getStatus(): BackendStatus {
@@ -109,23 +125,26 @@ export class BackendSupervisor extends EventEmitter {
     this.wasHealthyInCurrentSession = false;
     this._setState('starting');
 
-    let pythonPath: string;
+    let cmd: string;
+    let args: string[];
+    let env: NodeJS.ProcessEnv;
+    let cwd: string;
     try {
-      pythonPath = this._resolvePythonPath();
+      const spec = this._resolveSpawnSpec();
+      cmd = spec.cmd;
+      args = spec.args;
+      env = spec.env;
+      cwd = spec.cwd;
     } catch (err) {
       this._fail(err instanceof Error ? err.message : String(err));
       return;
     }
 
-    const backendScript = path.join(this.projectRoot, 'backend', 'main.py');
     this._ensureLogStream();
 
-    const child = spawn(pythonPath, ['-u', backendScript], {
-      cwd: this.projectRoot,
-      env: {
-        ...process.env,
-        PYTHONUNBUFFERED: '1',
-      },
+    const child = spawn(cmd, args, {
+      cwd,
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -273,30 +292,80 @@ export class BackendSupervisor extends EventEmitter {
     }
   }
 
-  private _resolvePythonPath(): string {
-    if (this.pythonPathOverride && this.pythonPathOverride.length > 0) {
-      return this.pythonPathOverride;
+  private _resolveSpawnSpec(): {
+    cmd: string;
+    args: string[];
+    env: NodeJS.ProcessEnv;
+    cwd: string;
+  } {
+    // Packaged: spawn the PyInstaller onedir binary directly. There is
+    // no python interpreter and no backend/main.py inside the .app —
+    // those don't exist in the bundle. FFMPEG_PATH points at the
+    // bundled LGPL ffmpeg; the backend's ffmpeg_resolver picks it up
+    // and propagates it through QueueManager / FfmpegPreprocessor.
+    if (this.isPackaged) {
+      if (!this.resourcesPath) {
+        throw new Error(
+          'backend supervisor: packaged mode requires resourcesPath',
+        );
+      }
+      const backendBin = path.join(
+        this.resourcesPath,
+        'backend',
+        'TranscriberBackend',
+      );
+      if (!fs.existsSync(backendBin)) {
+        throw new Error(`backend binary not found at ${backendBin}`);
+      }
+      const ffmpegBin = path.join(this.resourcesPath, 'ffmpeg', 'ffmpeg');
+      return {
+        cmd: backendBin,
+        args: [],
+        env: {
+          ...process.env,
+          PYTHONUNBUFFERED: '1',
+          FFMPEG_PATH: ffmpegBin,
+        },
+        // projectRoot in packaged mode is asar-internal
+        // (Resources/app.asar) — not a real directory on disk.
+        // asar's path-patch covers Node/Electron, NOT third-party
+        // native execs, so chdir into app.asar from spawn() fails
+        // ENOTDIR and the backend never starts. resourcesPath is the
+        // real Contents/Resources dir; backend doesn't depend on cwd
+        // for its data (storage.* resolves to Application Support).
+        cwd: this.resourcesPath,
+      };
     }
-    // TODO(phase-8): in packaged builds, resolve to the PyInstaller-onedir
-    //                binary at path.join(app.getPath('appResource'), 'backend',
-    //                'main') instead of the dev .venv. Caller can also pass
-    //                pythonPathOverride explicitly to keep this method simple.
-    const venvPython = path.join(this.projectRoot, '.venv', 'bin', 'python');
-    if (!fs.existsSync(venvPython)) {
+
+    // Dev: original behaviour — .venv python + backend/main.py.
+    const pythonPath =
+      this.pythonPathOverride && this.pythonPathOverride.length > 0
+        ? this.pythonPathOverride
+        : path.join(this.projectRoot, '.venv', 'bin', 'python');
+    if (!fs.existsSync(pythonPath)) {
       throw new Error(
-        `python interpreter not found at ${venvPython} ` +
+        `python interpreter not found at ${pythonPath} ` +
           `(set TRANSCRIBER_PYTHON to override)`,
       );
     }
-    return venvPython;
+    const backendScript = path.join(this.projectRoot, 'backend', 'main.py');
+    return {
+      cmd: pythonPath,
+      args: ['-u', backendScript],
+      env: { ...process.env, PYTHONUNBUFFERED: '1' },
+      cwd: this.projectRoot,
+    };
   }
 
   private _ensureLogStream(): void {
     if (this.logStream) return;
-    const logsDir = path.join(this.projectRoot, 'logs');
+    // Packaged: projectRoot points inside app.asar (read-only); logs
+    // must go to userData. Dev: keep repo-local logs/ for convenience.
+    const logsDir =
+      this.isPackaged && this.userDataPath
+        ? path.join(this.userDataPath, 'logs')
+        : path.join(this.projectRoot, 'logs');
     fs.mkdirSync(logsDir, { recursive: true });
-    // TODO(phase-8): in packaged builds, move logs into app.getPath('userData')
-    //                instead of the project root.
     const logPath = path.join(logsDir, 'electron-backend.log');
     this.logStream = fs.createWriteStream(logPath, { flags: 'a' });
   }

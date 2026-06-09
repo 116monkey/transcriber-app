@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import platform
 import re
-import shutil
 import socket
 import subprocess
 from typing import Any
@@ -19,6 +18,7 @@ from .config import (
     NETWORK_PROBE_HOSTS,
     NETWORK_PROBE_TIMEOUT_SECONDS,
 )
+from .ffmpeg_resolver import get_ffmpeg_executable
 from .logging_setup import get_logger, log_event
 from .storage import EXPORTS_DIR
 
@@ -101,7 +101,12 @@ def _probe_mic_permission() -> str:
 
 
 def _probe_ffmpeg() -> dict:
-    path = shutil.which("ffmpeg")
+    # Resolve via the shared ffmpeg_resolver so prod (FFMPEG_PATH env set
+    # by Electron supervisor → bundled binary) and dev (shutil.which from
+    # system PATH) go through one code path. Anything that reads
+    # capabilities["tools"]["ffmpeg_path"] OR calls get_ffmpeg_executable()
+    # directly will see the same value.
+    path = get_ffmpeg_executable()
     if not path:
         return {"ffmpeg_path": None, "ffmpeg_version": None}
     version: str | None = None

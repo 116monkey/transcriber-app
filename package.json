@@ -17,12 +17,50 @@
     "dev:renderer": "npm --workspace renderer run dev",
     "dev:electron": "tsc -p electron && electron dist/electron/main.js",
     "build:renderer": "npm --workspace renderer run build",
+    "build:electron": "tsc -p electron",
+    "build:backend": "bash scripts/build-backend.sh",
+    "build:app": "bash scripts/build-app.sh",
+    "package:all": "bash scripts/package-all.sh",
+    "smoke:packaged": "bash scripts/smoke-test.sh",
     "type-check": "tsc -p electron --noEmit && npm --workspace renderer run type-check"
   },
   "devDependencies": {
     "@types/node": "20.17.6",
     "concurrently": "9.1.0",
     "electron": "33.3.0",
+    "electron-builder": "25.1.8",
     "typescript": "5.6.3"
+  },
+  "build": {
+    "appId": "com.transcriberapp.desktop",
+    "productName": "TranscriberApp",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/electron/**",
+      "node_modules/**",
+      "!node_modules/electron-builder/**",
+      "!node_modules/**/{test,tests,*.md,*.map,LICENSE*}",
+      "package.json"
+    ],
+    "extraResources": [
+      { "from": "dist/TranscriberBackend", "to": "backend" },
+      { "from": "resources/ffmpeg/ffmpeg", "to": "ffmpeg/ffmpeg" },
+      { "from": "resources/ffmpeg/LGPL-2.1.txt", "to": "ffmpeg/LGPL-2.1.txt" },
+      { "from": "assets/tray", "to": "assets/tray" },
+      { "from": "renderer/dist", "to": "renderer" }
+    ],
+    "mac": {
+      "identity": "-",
+      "category": "public.app-category.productivity",
+      "entitlements": "entitlements.mac.plist",
+      "entitlementsInherit": "entitlements.mac.plist",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "target": ["dir"]
+    },
+    "asar": true,
+    "buildVersion": "0.1.0"
   }
 }

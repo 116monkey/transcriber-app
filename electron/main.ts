@@ -11,6 +11,10 @@ const DEV_URL = 'http://localhost:5173';
 const DEV_LOAD_RETRY_MS = 500;
 const DEV_LOAD_RETRY_LIMIT = 60; // up to ~30s of Vite warm-up
 
+// In dev, __dirname is <repo>/dist/electron, so projectRoot is the repo
+// root. In packaged builds, __dirname lives inside app.asar/dist/electron
+// and projectRoot is asar-internal — useful only for the dev path. All
+// packaged resource lookups go through process.resourcesPath instead.
 const projectRoot = path.resolve(__dirname, '..', '..');
 
 // Hardcoded mirror of backend-supervisor.ts:7 and tray.ts:8. If the
@@ -55,6 +59,9 @@ type ShutdownStatus = {
 const supervisor = new BackendSupervisor({
   projectRoot,
   pythonPathOverride: process.env.TRANSCRIBER_PYTHON,
+  isPackaged: app.isPackaged,
+  resourcesPath: process.resourcesPath,
+  userDataPath: app.getPath('userData'),
 });
 
 let mainWindow: BrowserWindow | null = null;
@@ -118,13 +125,13 @@ async function createWindow(): Promise<void> {
     await loadDevUrlWithRetry(window);
     window.webContents.openDevTools({ mode: 'detach' });
   } else {
-    // TODO(phase-8): load renderer index.html from packaged extraResources path.
+    // electron-builder copies renderer/dist into extraResources/renderer
+    // (see package.json -> build.extraResources). process.resourcesPath
+    // is the canonical Electron API for that location — app.getPath
+    // doesn't expose a 'resources' key in stable Electron.
     const rendererIndex = path.join(
-      __dirname,
-      '..',
-      '..',
+      process.resourcesPath,
       'renderer',
-      'dist',
       'index.html',
     );
     await window.loadFile(rendererIndex);
@@ -441,15 +448,15 @@ app.whenReady().then(async () => {
   registerDialogHandlers(() => mainWindow);
   void supervisor.start();
 
-  // assetsDir resolves to <repo>/assets/tray in dev (projectRoot is the
-  // repo root via path.resolve(__dirname, '..', '..') — same binding the
-  // supervisor uses for backend/main.py and the .venv).
-  // TODO(phase-8): in packaged builds, assets live under
-  // process.resourcesPath (or app.getAppPath()'s neighbouring resources
-  // dir, depending on electron-builder layout). Revisit alongside the
-  // existing TODO(phase-8) markers in backend-supervisor.ts.
+  // dev: <repo>/assets/tray. prod: extraResources copy under
+  // process.resourcesPath/assets/tray (see package.json
+  // build.extraResources). Without the prod branch the bundled tray
+  // would silently render with empty icons.
+  const assetsDir = app.isPackaged
+    ? path.join(process.resourcesPath, 'assets', 'tray')
+    : path.join(projectRoot, 'assets', 'tray');
   tray = new TrayController({
-    assetsDir: path.join(projectRoot, 'assets', 'tray'),
+    assetsDir,
     onLeftClick: (currentIcon) => {
       // Fire-and-forget: Electron's emitter doesn't await. `void`
       // silences unhandled-rejection warnings; handleTrayClick is

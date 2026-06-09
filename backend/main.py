@@ -30,6 +30,7 @@ from backend.core.app_settings import (  # noqa: E402
 )
 from backend.core.capability_probe import run_capability_probe  # noqa: E402
 from backend.core.config import APP_VERSION, BACKEND_HOST, BACKEND_PORT  # noqa: E402
+from backend.core.ffmpeg_resolver import get_ffmpeg_executable  # noqa: E402
 from backend.core.logging_setup import (  # noqa: E402
     configure_logging,
     get_logger,
@@ -82,7 +83,11 @@ def create_app() -> FastAPI:
     app.state.capabilities = capabilities
     app.state.phantom_cleanup = phantom_result
     app.state.app_settings = app_settings_manager
-    ffmpeg_path = (capabilities.get("tools") or {}).get("ffmpeg_path")
+    # Same resolver as _probe_ffmpeg so prod (FFMPEG_PATH env from
+    # Electron supervisor) and dev (system PATH) propagate identically
+    # to FfmpegPreprocessor / MlxTranscriber via QueueManager DI.
+    # capabilities["tools"]["ffmpeg_path"] is informational (UI/diagnostics).
+    ffmpeg_path = get_ffmpeg_executable()
     use_mock_engine = os.environ.get("TRANSCRIBER_USE_MOCK_ENGINE") == "1"
     app.state.queue_manager = QueueManager(
         ffmpeg_path=ffmpeg_path,
@@ -93,6 +98,20 @@ def create_app() -> FastAPI:
     # constructor is HAL-free (locks + None fields, recorder.py:68-90);
     # HAL setup only happens inside start().
     app.state.recorder = Recorder()
+
+    # Defensive: ensure $PATH has the bundled ffmpeg's directory
+    # prepended BEFORE the lifespan startup hook spins up the queue
+    # worker. The capability_probe at line 70 already triggers this via
+    # _probe_ffmpeg → get_ffmpeg_executable → _prepend_to_path, so this
+    # call is redundant in current ordering — but it codifies the
+    # invariant "PATH augmented before any transcribe path can run"
+    # against future refactors that might reorder create_app().
+    # Idempotent via _PATH_PREPENDED in ffmpeg_resolver. The class of
+    # bug this guards against: mlx_whisper/audio.py calls ffmpeg by
+    # bare name via subprocess; in a Finder/Login Item GUI launch
+    # Homebrew is not on $PATH, so without the prepend the first
+    # transcribe dies with ENOENT 'ffmpeg'.
+    get_ffmpeg_executable()
 
     @app.on_event("startup")
     async def _start_queue() -> None:
