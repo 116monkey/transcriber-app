@@ -86,3 +86,13 @@
   background: var(--color-danger);
   color: var(--color-text-on-accent);
 }
+
+.delete-job-dialog__confirm--primary {
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  border-color: var(--color-accent);
+}
+
+.delete-job-dialog__confirm--primary:hover {
+  filter: brightness(1.08);
+}

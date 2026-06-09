@@ -166,6 +166,30 @@
   cursor: not-allowed;
 }
 
+.file-queue__primary {
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  text-transform: none;
+  letter-spacing: normal;
+  padding: var(--space-1) var(--space-2);
+  background: var(--color-accent);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-on-accent);
+  cursor: pointer;
+  transition: filter 120ms ease-out;
+}
+
+.file-queue__primary:hover {
+  filter: brightness(1.08);
+}
+
+.file-queue__primary:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
 .file-queue__list-header-actions {
   display: flex;
   gap: var(--space-2);

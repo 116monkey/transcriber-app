@@ -7,6 +7,7 @@ import {
 } from 'react';
 import { ClearQueueDialog } from './ClearQueueDialog';
 import { DeleteJobDialog } from './DeleteJobDialog';
+import { DiarizationChoiceDialog } from './DiarizationChoiceDialog';
 import { useQueueStore, type DropError } from '../store/queueStore';
 import { DELETABLE_STATES } from '../lib/jobStates';
 import { STATE_META, scenarioLabel } from '../lib/jobLabels';
@@ -46,6 +47,7 @@ export function FileQueue() {
     selectedJobId,
     dropErrors,
     addFiles,
+    confirmPending,
     selectJob,
     deleteJob,
     cancelAwaiting,
@@ -69,6 +71,7 @@ export function FileQueue() {
   // window.confirm path used for terminal jobs.
   const [deleteDialogJob, setDeleteDialogJob] = useState<JobSummary | null>(null);
   const [clearDialogOpen, setClearDialogOpen] = useState(false);
+  const [diarizationDialogOpen, setDiarizationDialogOpen] = useState(false);
 
   // Without this, dropping a file *outside* the drop zone makes
   // Electron navigate the window to file://… . preventDefault on
@@ -168,6 +171,10 @@ export function FileQueue() {
     (n, j) => (DELETABLE_STATES.has(j.state) ? n + 1 : n),
     0,
   );
+  const awaitingIds = jobs
+    .filter(j => j.state === 'awaiting_confirmation')
+    .map(j => j.job_id);
+  const awaitingCount = awaitingIds.length;
 
   const handleClearCompleted = (): void => {
     // Mirrors the per-row delete confirm (JobRow.handleDeleteClick) —
@@ -246,6 +253,16 @@ export function FileQueue() {
       <div className="file-queue__list-header">
         <span>Очередь</span>
         <div className="file-queue__list-header-actions">
+          {awaitingCount > 0 && (
+            <button
+              type="button"
+              className="file-queue__primary"
+              onClick={() => setDiarizationDialogOpen(true)}
+              title="Запустить все ожидающие задачи"
+            >
+              Транскрибировать всё
+            </button>
+          )}
           <button
             type="button"
             className="file-queue__clear-completed"
@@ -309,6 +326,19 @@ export function FileQueue() {
           setClearDialogOpen(false);
         }}
         onCancel={() => setClearDialogOpen(false)}
+      />
+    )}
+    {diarizationDialogOpen && (
+      <DiarizationChoiceDialog
+        onChoose={enabled => {
+          void confirmPending(awaitingIds, {
+            diarization_enabled: enabled,
+            n_speakers_hint: null,
+            user_was_not_alone_in_room: false,
+          });
+          setDiarizationDialogOpen(false);
+        }}
+        onCancel={() => setDiarizationDialogOpen(false)}
       />
     )}
     </>
