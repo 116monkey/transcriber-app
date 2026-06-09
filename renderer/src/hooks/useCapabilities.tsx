@@ -10,9 +10,8 @@ export interface UseCapabilitiesResult {
 /**
  * Single-shot fetch of GET /settings/capabilities on mount.
  *
- * No polling — CapabilityStatusBar owns the live status strip. This hook
- * exists for panels (Settings, ...) that only need read-once values like
- * paths.{models_dir, logs_dir, transcripts_dir}.
+ * No polling. Used by panels (Settings, ...) that need read-once values
+ * like paths.{models_dir, logs_dir, transcripts_dir}.
  *
  * Loading vs error vs ok:
  *   caps === null && !error → loading

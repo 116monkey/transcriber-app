@@ -3,7 +3,6 @@ import { AppStoreProvider, useAppStore } from './store/appStore';
 import { QueueStoreProvider, useSelectedJob } from './store/queueStore';
 import { RecordingStoreProvider } from './store/recordingStore';
 import { SettingsProvider } from './store/settingsStore';
-import { CapabilityStatusBar } from './components/CapabilityStatusBar';
 import { ConfirmationCard } from './components/ConfirmationCard';
 import { FileQueue } from './components/FileQueue';
 import { Recorder } from './components/Recorder';
@@ -177,12 +176,7 @@ function AppShell() {
         </div>
       </header>
 
-      {isHealthy && (
-        <>
-          <CapabilityStatusBar />
-          <Tabs active={tab} onChange={setTab} />
-        </>
-      )}
+      {isHealthy && <Tabs active={tab} onChange={setTab} />}
 
       <main className="app-main">
         {!isHealthy && <BackendGate />}
