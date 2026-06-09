@@ -248,23 +248,47 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  // Fetch server settings once on mount. Independent of localStorage
-  // lifecycle. StrictMode will fire two fetches in dev; the reducer
-  // guards make the second dispatch a no-op. A cancelled flag swallows
-  // late responses if the provider unmounts mid-flight.
+  // Fetch server settings on mount, retrying with backoff until the
+  // first success. The renderer can come up before the backend is
+  // ready (dev: vite serves immediately; packaged: supervisor still
+  // spinning python). Without retry the initial failure latches into
+  // (serverLoaded=false, serverError≠null) forever, because the only
+  // other dispatchers that clear serverError are the mutator callbacks,
+  // and those bail out while debugTapTrace/recordingsDir are still null.
+  //
+  // Backoff: 250 → 500 → 1000 → 2000 → 4000 → 5000 ms (cap). Stops on
+  // the first OK. StrictMode double-invokes this effect; the second
+  // pass starts its own retry chain — both feed the same reducer, whose
+  // guards collapse duplicate dispatches.
   useEffect(() => {
     let cancelled = false;
-    settingsServer
-      .getSettings()
-      .then((s) => {
-        if (!cancelled) dispatch({ type: 'LOAD_SERVER_SETTINGS_OK', payload: s });
-      })
-      .catch((e: unknown) => {
-        if (!cancelled)
-          dispatch({ type: 'LOAD_SERVER_SETTINGS_FAIL', payload: formatBackendError(e) });
-      });
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+
+    const fetchOnce = (): void => {
+      settingsServer
+        .getSettings()
+        .then((s) => {
+          if (cancelled) return;
+          dispatch({ type: 'LOAD_SERVER_SETTINGS_OK', payload: s });
+        })
+        .catch((e: unknown) => {
+          if (cancelled) return;
+          dispatch({
+            type: 'LOAD_SERVER_SETTINGS_FAIL',
+            payload: formatBackendError(e),
+          });
+          attempt += 1;
+          const delayMs = Math.min(5000, 250 * 2 ** Math.min(attempt - 1, 4));
+          retryTimer = setTimeout(fetchOnce, delayMs);
+        });
+    };
+
+    fetchOnce();
+
     return () => {
       cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
     };
   }, []);
 
