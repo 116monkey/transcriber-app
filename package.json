@@ -58,6 +58,7 @@
       "entitlementsInherit": "entitlements.mac.plist",
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
+      "icon": "build/icon.icns",
       "target": ["dir"]
     },
     "asar": true,
