@@ -1,6 +1,6 @@
 import { useState, type JSX } from 'react';
 import { AppStoreProvider, useAppStore } from './store/appStore';
-import { QueueStoreProvider } from './store/queueStore';
+import { QueueStoreProvider, useSelectedJob } from './store/queueStore';
 import { RecordingStoreProvider } from './store/recordingStore';
 import { SettingsProvider } from './store/settingsStore';
 import { CapabilityStatusBar } from './components/CapabilityStatusBar';
@@ -143,14 +143,15 @@ function Tabs({ active, onChange }: TabsProps): JSX.Element {
 }
 
 function QueueWorkspace(): JSX.Element {
+  const { job } = useSelectedJob();
+  const isAwaiting = job?.state === 'awaiting_confirmation';
   return (
     <div className="workspace">
       <aside className="workspace__left">
         <FileQueue />
       </aside>
       <section className="workspace__right">
-        <ConfirmationCard />
-        <TranscriptView />
+        {isAwaiting ? <ConfirmationCard /> : <TranscriptView />}
       </section>
     </div>
   );

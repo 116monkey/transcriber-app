@@ -1,17 +1,18 @@
-import { useId, useState } from 'react';
-import { useAwaitingJobs, useQueueStore } from '../store/queueStore';
+import { useEffect, useId, useState } from 'react';
+import { useSelectedJob, useQueueStore } from '../store/queueStore';
 import { describeError, scenarioLabel } from '../lib/jobLabels';
-import type { DetectedScenario, JobSummary } from '../types/backend';
+import type { DetectedScenario } from '../types/backend';
 import './ConfirmationCard.css';
 
 /**
- * Confirmation card for jobs in `awaiting_confirmation` state. Collects
- * per-batch transcription parameters and confirms the whole batch via
- * confirmPending. Smart component: reads useAwaitingJobs() and the store
- * directly; returns null when there are no awaiting jobs. The card stays
- * mounted across batches (its parent never unmounts it), so form state
- * must be reset explicitly in success branches of confirm/cancel —
- * useState values would otherwise leak into the next batch.
+ * Confirmation card for one selected awaiting job. Collects per-job
+ * transcription parameters and confirms that single job via
+ * confirmPending. Smart component: reads useSelectedJob() and the store
+ * directly; returns null when the selected job is missing or not in
+ * `awaiting_confirmation` state. The card may stay mounted while the
+ * user switches between awaiting jobs, so form state is reset both in
+ * the success branch of confirm and on selected job id change —
+ * useState values would otherwise leak across selections.
  */
 
 // Scenarios that have an L/R channel split, i.e. where the
@@ -45,28 +46,11 @@ function nSpeakersToHint(choice: NSpeakersChoice): number | null {
   }
 }
 
-function pluralFiles(n: number): string {
-  const mod100 = n % 100;
-  if (mod100 >= 11 && mod100 <= 14) return 'файлов';
-  const mod10 = n % 10;
-  if (mod10 === 1) return 'файл';
-  if (mod10 >= 2 && mod10 <= 4) return 'файла';
-  return 'файлов';
-}
-
-function describeTypeLine(jobs: JobSummary[]): string {
-  if (jobs.length === 1)
-    return scenarioLabel(jobs[0].detected_scenario, 'тип не определён');
-  const first = jobs[0].detected_scenario;
-  const allSame = jobs.every(j => j.detected_scenario === first);
-  return allSame
-    ? scenarioLabel(first, 'тип не определён')
-    : 'разные типы файлов';
-}
-
 export function ConfirmationCard() {
-  const jobs = useAwaitingJobs();
-  const { confirmPending, cancelPending } = useQueueStore();
+  const { job } = useSelectedJob();
+  const { confirmPending } = useQueueStore();
+  const awaitingJob =
+    job !== null && job.state === 'awaiting_confirmation' ? job : null;
 
   const [diarizationEnabled, setDiarizationEnabled] = useState(false);
   const [nSpeakers, setNSpeakers] = useState<NSpeakersChoice>('auto');
@@ -76,7 +60,7 @@ export function ConfirmationCard() {
 
   const titleId = useId();
 
-  // Restore defaults for the next batch. Called only on success;
+  // Restore defaults for the next selection. Called only on success;
   // on failure we keep the user's choices so they can retry without
   // re-entering them.
   const resetForm = (): void => {
@@ -87,21 +71,30 @@ export function ConfirmationCard() {
     setError(null);
   };
 
-  if (jobs.length === 0) return null;
+  // Reset form when the user switches between awaiting jobs so stale
+  // choices from job A never linger on job B's card.
+  useEffect(() => {
+    setSubmitting(false);
+    setDiarizationEnabled(false);
+    setNSpeakers('auto');
+    setWasNotAlone(false);
+    setError(null);
+  }, [awaitingJob?.job_id]);
 
-  const isBulk = jobs.length > 1;
-  const isAllOnline = jobs.every(
-    j => j.detected_scenario !== null && ONLINE_LIKE.has(j.detected_scenario),
-  );
+  if (awaitingJob === null) return null;
+
+  const isOnline =
+    awaitingJob.detected_scenario !== null &&
+    ONLINE_LIKE.has(awaitingJob.detected_scenario);
   const showNSpeakers = diarizationEnabled;
-  const showWasNotAlone = diarizationEnabled && isAllOnline;
+  const showWasNotAlone = diarizationEnabled && isOnline;
 
   const handleConfirm = async (): Promise<void> => {
     setSubmitting(true);
     setError(null);
     try {
       await confirmPending(
-        jobs.map(j => j.job_id),
+        [awaitingJob.job_id],
         {
           diarization_enabled: diarizationEnabled,
           n_speakers_hint: diarizationEnabled ? nSpeakersToHint(nSpeakers) : null,
@@ -115,24 +108,8 @@ export function ConfirmationCard() {
     }
   };
 
-  const handleCancel = async (): Promise<void> => {
-    setSubmitting(true);
-    setError(null);
-    try {
-      await cancelPending(jobs.map(j => j.job_id));
-      resetForm();
-    } catch (e) {
-      // cancelPending should never throw per current contract
-      // (wraps Promise.allSettled), but guard against future regressions.
-      setError(describeError(e));
-      setSubmitting(false);
-    }
-  };
-
-  const subtitleText = isBulk
-    ? `${jobs.length} ${pluralFiles(jobs.length)}`
-    : jobs[0].original_filename;
-  const typeText = describeTypeLine(jobs);
+  const subtitleText = awaitingJob.original_filename;
+  const typeText = scenarioLabel(awaitingJob.detected_scenario, 'тип не определён');
 
   return (
     <section
@@ -144,10 +121,7 @@ export function ConfirmationCard() {
         <h2 id={titleId} className="confirmation-card__title">
           Готово к транскрибации
         </h2>
-        <div
-          className="confirmation-card__subtitle"
-          title={isBulk ? undefined : subtitleText}
-        >
+        <div className="confirmation-card__subtitle" title={subtitleText}>
           {subtitleText}
         </div>
       </header>
@@ -205,14 +179,6 @@ export function ConfirmationCard() {
       )}
 
       <div className="confirmation-card__actions">
-        <button
-          type="button"
-          className="confirmation-card__button confirmation-card__button--secondary"
-          onClick={() => void handleCancel()}
-          disabled={submitting}
-        >
-          Отмена
-        </button>
         <button
           type="button"
           className="confirmation-card__button confirmation-card__button--primary"
