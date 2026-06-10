@@ -33,11 +33,20 @@ function formatMessage(status: number, detail: unknown): string {
       ? `Network error: ${detail}`
       : 'Network error: backend unreachable';
   }
-  // FastAPI's default error shape is { "detail": ... } — unwrap one level
-  // when the inner value is a string for a more useful default message.
+  // FastAPI's default error shape is { "detail": ... } — unwrap one level.
+  // Inner may be a string (legacy) or a structured object like
+  // { error, message, ... } from recording.py / export.py; surface
+  // inner.message when present so the UI shows a human-readable line
+  // instead of a bare "Backend <code>".
   if (detail && typeof detail === 'object' && 'detail' in detail) {
     const inner = (detail as { detail: unknown }).detail;
     if (typeof inner === 'string') return `Backend ${status}: ${inner}`;
+    if (inner && typeof inner === 'object' && 'message' in inner) {
+      const message = (inner as { message: unknown }).message;
+      if (typeof message === 'string' && message.trim().length > 0) {
+        return `Backend ${status}: ${message}`;
+      }
+    }
   }
   return `Backend ${status}`;
 }
