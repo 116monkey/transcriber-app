@@ -29,3 +29,14 @@ node_modules/
 dist/
 renderer/dist/
 logs/
+
+# Build artefacts (PyInstaller / electron-builder outputs)
+build/
+release/
+distribution/
+
+# Local-only bundled binaries (ffmpeg LGPL build, fetched manually)
+resources/
+
+# Tooling artefacts
+.playwright-mcp/
