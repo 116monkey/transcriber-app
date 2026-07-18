@@ -35,6 +35,9 @@ class AppSettings(BaseModel):
 
     app_settings_version: int = 1
     debug_tap_trace: StrictBool = False
+    # Auto-start recording when a SaluteJazz meeting is detected by
+    # capture/jazz_watcher.py. Stop is always manual.
+    jazz_autorecord_enabled: StrictBool = True
     # Empty string means "use the default RECORDINGS_DIR from storage.py".
     # Resolution happens lazily in storage.get_effective_recordings_dir();
     # existence/writability check happens in api/recording.py at
@@ -55,6 +58,7 @@ class AppSettingsPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     debug_tap_trace: StrictBool | None = None
+    jazz_autorecord_enabled: StrictBool | None = None
     recordings_dir: str | None = None
 
     @field_validator("recordings_dir")

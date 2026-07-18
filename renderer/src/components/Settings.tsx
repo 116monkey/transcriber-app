@@ -110,6 +110,7 @@ export function Settings(): JSX.Element {
     exportFolder,
     loaded,
     debugTapTrace,
+    jazzAutorecord,
     recordingsDir,
     serverLoaded,
     serverError,
@@ -117,6 +118,7 @@ export function Settings(): JSX.Element {
     setLanguage,
     setExportFolder,
     setDebugTapTrace,
+    setJazzAutorecord,
     setRecordingsDir,
   } = useSettingsStore();
   const { caps, error: capsError } = useCapabilities();
@@ -143,6 +145,13 @@ export function Settings(): JSX.Element {
       void setDebugTapTrace(e.target.checked);
     },
     [setDebugTapTrace],
+  );
+
+  const onJazzAutorecordChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement>): void => {
+      void setJazzAutorecord(e.target.checked);
+    },
+    [setJazzAutorecord],
   );
 
   const onBuildBundle = useCallback(async (): Promise<void> => {
@@ -409,10 +418,35 @@ export function Settings(): JSX.Element {
       <div className="settings__section">
         <h3 className="settings__section-title">Диаризация</h3>
         <div className="settings__info">
-          Диаризация настраивается перед каждой транскрибацией, не глобально.
-          Включить её можно в окне подтверждения после загрузки файла или
-          остановки записи.
+          Для загруженных файлов диаризация настраивается в окне
+          подтверждения перед транскрибацией. Записи встреч транскрибируются
+          автоматически — с диаризацией и автоопределением числа спикеров.
         </div>
+      </div>
+
+      <div className="settings__section">
+        <h3 className="settings__section-title">Автозапись</h3>
+        <div className="settings__row">
+          <label
+            className="settings__label"
+            htmlFor="settings-jazz-autorecord"
+          >
+            Автозапись встреч Jazz
+          </label>
+          <input
+            id="settings-jazz-autorecord"
+            type="checkbox"
+            className="settings__checkbox"
+            checked={jazzAutorecord ?? true}
+            disabled={!serverLoaded}
+            onChange={onJazzAutorecordChange}
+          />
+        </div>
+        <p className="settings__hint">
+          Запись начинается сама, когда вы входите во встречу в приложении
+          Jazz (СалютДжаз). Остановка записи — всегда вручную. Применяется
+          сразу, без перезапуска.
+        </p>
       </div>
 
       <div className="settings__section">

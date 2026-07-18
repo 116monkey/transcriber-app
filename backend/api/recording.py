@@ -63,7 +63,9 @@ class StopRecordingResponse(BaseModel):
     sample_rate: int
     duration_seconds: float
     job_id: str
-    job_state: JobState  # always "awaiting_confirmation" per queue_manager.py:274
+    # "queued" when auto-confirm succeeded, "awaiting_confirmation" if it
+    # was skipped (then the ConfirmationCard is the fallback path).
+    job_state: JobState
 
 
 class RecordingStatusResponse(BaseModel):
@@ -113,7 +115,7 @@ class _RecordingsDirUnavailable(Exception):
 
 
 def _now_filename_stamp() -> str:
-    return datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    return datetime.now().strftime("%Y-%m-%d_%H.%M.%S")
 
 
 def _output_path_for(mode: RecordingMode) -> Path:
@@ -138,8 +140,8 @@ def _output_path_for(mode: RecordingMode) -> Path:
             f"Папка для записей недоступна для записи: {effective_dir}. "
             "Откройте Настройки и выберите другую папку.",
         )
-    prefix = "online" if mode == RecordingMode.ONLINE_MEETING else "in-person"
-    name = f"{prefix}-{_now_filename_stamp()}.wav"
+    modality = "online" if mode == RecordingMode.ONLINE_MEETING else "offline"
+    name = f"{_now_filename_stamp()}_{modality}.wav"
     return storage.unique_path(effective_dir, name)
 
 
@@ -348,6 +350,25 @@ async def stop_recording(request: Request) -> StopRecordingResponse:
             preset="balanced",
             recording_mode=result.mode.value,
         )
+        # Recording-originated jobs skip the ConfirmationCard: auto-confirm
+        # with diarization ON and auto speaker count (n_speakers_hint=None →
+        # distance-threshold clustering). Uploaded files still go through
+        # the card. user_was_not_alone_in_room stays False — enabling it
+        # requires an explicit user statement (CLAUDE.md rule), which the
+        # auto path cannot provide.
+        confirmed, skipped = await manager.confirm_jobs(
+            [job.id],
+            diarization_enabled=True,
+            n_speakers_hint=None,
+            user_was_not_alone_in_room=False,
+        )
+        if skipped:
+            # Job stays awaiting_confirmation; the card is the fallback.
+            log_event(
+                logger,
+                "recording_auto_confirm_skipped",
+                {"job_id": job.id, "skipped": skipped},
+            )
     finally:
         manager.set_recording_active(False)
 

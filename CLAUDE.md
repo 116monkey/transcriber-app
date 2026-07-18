@@ -63,8 +63,8 @@ Excluded from MVP:
 - Never use BlackHole, Multi-Output Device, Loopback, or any third-party audio driver.
 - Never silently switch ASR engine from MLX to faster-whisper, even if you "know" a way.
 - Never use pyannote.audio or HuggingFace gated models for diarization.
-- **Diarization is a PER-JOB option, never a global setting.** Show confirmation card before transcription with diarization checkbox.
-- **By default diarization is OFF.** User must explicitly enable per job.
+- **Diarization is a PER-JOB option, never a global setting.** For uploaded files: show confirmation card before transcription with diarization checkbox, diarization OFF by default, user must explicitly enable per job.
+- **Recording-originated jobs skip the confirmation card**: on /recording/stop the backend auto-confirms the job with diarization ON and auto speaker count (n_speakers_hint=None). ConfirmationCard is the fallback if auto-confirm is skipped.
 - **Speaker names ("Иван", "Mary") are NEVER detected automatically.** Always start as `speaker_N` / `remote_N` / `local_N`. User renames via UI click.
 - For online dual-channel: L-channel is diarized ONLY if user explicitly checks "Я был не один в комнате". Otherwise L → "you" as single label.
 - For online dual-channel: R-channel is diarized only when diarization is ON. Otherwise R → "remote" as single label.
@@ -78,6 +78,7 @@ Excluded from MVP:
 - Recording supports two modes: online_meeting (dual-channel via Process Tap) and in_person_meeting (mono via mic only).
 - Each backend start runs capability probe and phantom aggregate cleanup.
 - Diagnostic bundle export is required.
+- capture/jazz_watcher.py polls CoreAudio process objects (1 Hz) and auto-STARTS an online_meeting recording when the SaluteJazz desktop app (salutejazz.jazz-app*) begins playing meeting audio; stop is always manual. Toggle: app_settings.jazz_autorecord_enabled (default true). It POSTs to our own /recording/start — never bypasses the API start sequence.
 
 ## File Ownership
 - electron/: only desktop shell, IPC, backend supervision.

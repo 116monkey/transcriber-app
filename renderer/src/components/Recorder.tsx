@@ -13,11 +13,12 @@ import './Recorder.css';
  *
  * Owns NO recording state — everything is read from useRecordingStore().
  * The only cross-store wiring is on successful stop: refreshNow() the
- * queue (so the backend-created awaiting_confirmation job appears in
- * queueStore.jobs immediately, not after the next idle poll) and then
- * onSwitchTab('queue'). ConfirmationCard already mounted under the
- * Queue tab auto-renders for the new awaiting batch (queueStore.tsx
- * useAwaitingJobs).
+ * queue (so the backend-created job appears in queueStore.jobs
+ * immediately, not after the next idle poll) and then
+ * onSwitchTab('queue'). The backend auto-confirms recording jobs
+ * (diarization ON, auto speaker count), so the job lands as `queued`
+ * and shows up in FileQueue right away; ConfirmationCard only renders
+ * if auto-confirm was skipped (fallback) or for uploaded files.
  */
 
 interface RecorderProps {
@@ -89,9 +90,9 @@ export function Recorder({ onSwitchTab }: RecorderProps): JSX.Element {
   const handleStop = async (): Promise<void> => {
     const resp = await stop();
     if (resp) {
-      // refreshNow before tab switch: the new awaiting_confirmation job
-      // is in queueStore.jobs by the time ConfirmationCard reads
-      // useAwaitingJobs(), so there's no empty-flash on the Queue tab.
+      // refreshNow before tab switch: the new (already queued) job is
+      // in queueStore.jobs before the Queue tab renders, so there's no
+      // empty-flash.
       await refreshNow();
       onSwitchTab('queue');
     }

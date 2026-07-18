@@ -49,10 +49,10 @@ def _norm_tokens(text: str) -> set[str]:
 class SpeakerAssignmentError(Exception):
     """Raised when post-processing can't recover from malformed input.
 
-    Currently fires only when transcribed segments need to be matched
-    against an empty cluster_per_segment list — a structural mismatch
-    upstream. queue_manager turns this into a job failure with
-    failure_reason="post_processing".
+    Kept as the contract with queue_manager, which maps it to a job
+    failure with failure_reason="post_processing". The empty
+    cluster_per_segment case no longer raises — it degrades to a
+    single {prefix}_1 speaker (see _assign_segment_speakers).
     """
 
 
@@ -248,11 +248,28 @@ class SpeakerAssignmentProcessor:
         if not transcribed:
             return []
         if not cluster_per_segment:
-            raise SpeakerAssignmentError(
-                f"cluster_per_segment is empty but transcribed has "
-                f"{len(transcribed)} segments (prefix={prefix!r}); "
-                f"this is a structural mismatch upstream"
+            # Diarization produced no windows for this channel while
+            # Whisper still emitted segments. Happens when VAD found no
+            # speech (whole-file fallback transcription of near-silence,
+            # possibly hallucinated) or speech was too short to embed.
+            # Degrade to a single speaker instead of failing the job —
+            # with auto-confirmed recordings diarization is always on,
+            # so a silent recording must not be a hard failure.
+            log_event(
+                logger,
+                "speaker_assignment_no_clusters_fallback",
+                {"n_transcribed": len(transcribed), "prefix": prefix},
             )
+            return [
+                Segment(
+                    id=i,
+                    start=t.start,
+                    end=t.end,
+                    speaker=f"{prefix}_1",
+                    text=t.text,
+                )
+                for i, t in enumerate(transcribed)
+            ]
 
         mapping: dict[int, int] = {}
 

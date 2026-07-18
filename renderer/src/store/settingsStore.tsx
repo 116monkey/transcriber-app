@@ -40,6 +40,7 @@ interface State {
   exportFolder: string;
   loaded: boolean;
   debugTapTrace: boolean | null;
+  jazzAutorecord: boolean | null;
   recordingsDir: string | null;
   serverLoaded: boolean;
   serverError: string | null;
@@ -57,6 +58,7 @@ const INITIAL_STATE: Readonly<State> = Object.freeze({
   exportFolder: '',
   loaded: false,
   debugTapTrace: null,
+  jazzAutorecord: null,
   recordingsDir: null,
   serverLoaded: false,
   serverError: null,
@@ -70,6 +72,7 @@ type Action =
   | { type: 'LOAD_SERVER_SETTINGS_OK'; payload: AppSettings }
   | { type: 'LOAD_SERVER_SETTINGS_FAIL'; payload: string }
   | { type: 'SET_DEBUG_TAP_TRACE'; payload: boolean }
+  | { type: 'SET_JAZZ_AUTORECORD'; payload: boolean }
   | { type: 'SET_RECORDINGS_DIR'; payload: string }
   | { type: 'SET_SERVER_ERROR'; payload: string | null };
 
@@ -111,9 +114,13 @@ function reducer(state: State, action: Action): State {
       // contract (`string`) holds. After the matching backend ships
       // this branch never fires.
       const nextDir = action.payload.recordings_dir ?? '';
+      // Same transitional-dev coercion as recordings_dir: old backend
+      // without the field sends undefined — treat as backend default true.
+      const nextJazz = action.payload.jazz_autorecord_enabled ?? true;
       if (
         state.serverLoaded &&
         state.debugTapTrace === nextTap &&
+        state.jazzAutorecord === nextJazz &&
         state.recordingsDir === nextDir &&
         state.serverError === null
       ) {
@@ -122,6 +129,7 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         debugTapTrace: nextTap,
+        jazzAutorecord: nextJazz,
         recordingsDir: nextDir,
         serverLoaded: true,
         serverError: null,
@@ -135,6 +143,9 @@ function reducer(state: State, action: Action): State {
     case 'SET_DEBUG_TAP_TRACE':
       if (state.debugTapTrace === action.payload) return state;
       return { ...state, debugTapTrace: action.payload };
+    case 'SET_JAZZ_AUTORECORD':
+      if (state.jazzAutorecord === action.payload) return state;
+      return { ...state, jazzAutorecord: action.payload };
     case 'SET_RECORDINGS_DIR':
       if (state.recordingsDir === action.payload) return state;
       return { ...state, recordingsDir: action.payload };
@@ -204,6 +215,7 @@ export interface SettingsStoreValue {
   loaded: boolean;
 
   debugTapTrace: boolean | null;
+  jazzAutorecord: boolean | null;
   recordingsDir: string | null;
   serverLoaded: boolean;
   serverError: string | null;
@@ -212,6 +224,7 @@ export interface SettingsStoreValue {
   setLanguage(language: Language): void;
   setExportFolder(path: string): void;
   setDebugTapTrace(next: boolean): Promise<void>;
+  setJazzAutorecord(next: boolean): Promise<void>;
   setRecordingsDir(next: string): Promise<void>;
 }
 
@@ -356,6 +369,31 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // Mirrors setDebugTapTrace: optimistic update + revert on failure.
+  const setJazzAutorecord = useCallback(async (next: boolean): Promise<void> => {
+    const prev = stateRef.current.jazzAutorecord;
+    if (prev === null) {
+      console.warn(
+        '[settingsStore] setJazzAutorecord called before server settings loaded; ignoring',
+      );
+      return;
+    }
+    dispatch({ type: 'SET_JAZZ_AUTORECORD', payload: next });
+    try {
+      const resp = await settingsServer.patchSettings({
+        jazz_autorecord_enabled: next,
+      });
+      dispatch({
+        type: 'SET_JAZZ_AUTORECORD',
+        payload: resp.jazz_autorecord_enabled ?? true,
+      });
+      dispatch({ type: 'SET_SERVER_ERROR', payload: null });
+    } catch (e: unknown) {
+      dispatch({ type: 'SET_JAZZ_AUTORECORD', payload: prev });
+      dispatch({ type: 'SET_SERVER_ERROR', payload: formatBackendError(e) });
+    }
+  }, []);
+
+  // Mirrors setDebugTapTrace: optimistic update + revert on failure.
   // Empty string is a valid value — backend treats it as "reset to
   // default". The backend's pydantic validator rejects relative paths;
   // we don't pre-validate on the client because the directory picker
@@ -387,6 +425,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       exportFolder: state.exportFolder,
       loaded: state.loaded,
       debugTapTrace: state.debugTapTrace,
+      jazzAutorecord: state.jazzAutorecord,
       recordingsDir: state.recordingsDir,
       serverLoaded: state.serverLoaded,
       serverError: state.serverError,
@@ -394,6 +433,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       setLanguage,
       setExportFolder,
       setDebugTapTrace,
+      setJazzAutorecord,
       setRecordingsDir,
     }),
     [
@@ -402,6 +442,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       setLanguage,
       setExportFolder,
       setDebugTapTrace,
+      setJazzAutorecord,
       setRecordingsDir,
     ],
   );

@@ -21,7 +21,8 @@ fake QueueManager into app.state and asserting:
      both 403 and 503 the order can't be falsified.
   6. POST /recording/start under AggregateCaptureError → 503.
   7. POST /recording/stop happy-path → 200, response contains job_id
-     and job_state="awaiting_confirmation"; flag transitions True →
+     and job_state="queued" (backend auto-confirms recording jobs with
+     diarization ON + auto speaker count); flag transitions True →
      False around submit(); filename uses online- prefix.
   8. in_person_meeting → filename uses in-person- prefix, channels=1.
 
@@ -211,7 +212,9 @@ class FakeJob:
 class FakeQueueManager:
     recording_active: bool = False
     submit_calls: list[dict] = field(default_factory=list)
+    confirm_calls: list[dict] = field(default_factory=list)
     flag_history: list[bool] = field(default_factory=list)
+    jobs: dict[str, FakeJob] = field(default_factory=dict)
 
     def set_recording_active(self, active: bool) -> None:
         self.recording_active = active
@@ -233,7 +236,47 @@ class FakeQueueManager:
                 "recording_mode": recording_mode,
             }
         )
-        return FakeJob(id=f"job-{len(self.submit_calls)}")
+        job = FakeJob(id=f"job-{len(self.submit_calls)}")
+        self.jobs[job.id] = job
+        return job
+
+    async def confirm_jobs(
+        self,
+        job_ids: list[str],
+        *,
+        diarization_enabled: bool,
+        n_speakers_hint: int | None,
+        user_was_not_alone_in_room: bool,
+    ) -> tuple[list[str], list[dict]]:
+        self.confirm_calls.append(
+            {
+                "job_ids": list(job_ids),
+                "diarization_enabled": diarization_enabled,
+                "n_speakers_hint": n_speakers_hint,
+                "user_was_not_alone_in_room": user_was_not_alone_in_room,
+            }
+        )
+        confirmed: list[str] = []
+        skipped: list[dict] = []
+        for jid in job_ids:
+            job = self.jobs.get(jid)
+            if job is None:
+                skipped.append(
+                    {"job_id": jid, "reason": "not_found", "current_state": None}
+                )
+                continue
+            if job.state != "awaiting_confirmation":
+                skipped.append(
+                    {
+                        "job_id": jid,
+                        "reason": "not_awaiting_confirmation",
+                        "current_state": job.state,
+                    }
+                )
+                continue
+            job.state = "queued"
+            confirmed.append(jid)
+        return confirmed, skipped
 
 
 # ---- harness --------------------------------------------------------
@@ -409,8 +452,26 @@ def case_happy_stop_creates_job() -> None:
     _check(body["mode"] == "online_meeting", f"mode={body['mode']}")
     _check(body["job_id"].startswith("job-"), f"job_id={body['job_id']}")
     _check(
-        body["job_state"] == "awaiting_confirmation",
-        f"job_state={body['job_state']}",
+        body["job_state"] == "queued",
+        f"job_state={body['job_state']} — auto-confirm should queue the job",
+    )
+    _check(len(qm.confirm_calls) == 1, f"confirm_calls={qm.confirm_calls}")
+    confirm = qm.confirm_calls[0]
+    _check(
+        confirm["job_ids"] == [body["job_id"]],
+        f"confirm job_ids={confirm['job_ids']} expected [{body['job_id']}]",
+    )
+    _check(
+        confirm["diarization_enabled"] is True,
+        f"auto-confirm diarization_enabled={confirm['diarization_enabled']}",
+    )
+    _check(
+        confirm["n_speakers_hint"] is None,
+        f"auto-confirm n_speakers_hint={confirm['n_speakers_hint']}",
+    )
+    _check(
+        confirm["user_was_not_alone_in_room"] is False,
+        f"auto-confirm user_was_not_alone={confirm['user_was_not_alone_in_room']}",
     )
     _check(
         qm.recording_active is False,
@@ -431,7 +492,7 @@ def case_happy_stop_creates_job() -> None:
         f"file_path not in recordings/: {call['file_path']}",
     )
     _check(
-        Path(call["file_path"]).name.startswith("online-"),
+        Path(call["file_path"]).name.endswith("_online.wav"),
         f"online filename convention: {call['file_path']}",
     )
 
@@ -450,7 +511,7 @@ def case_in_person_filename_prefix() -> None:
     _check(body["mode"] == "in_person_meeting", f"mode={body['mode']}")
     call = qm.submit_calls[0]
     _check(
-        Path(call["file_path"]).name.startswith("in-person-"),
+        Path(call["file_path"]).name.endswith("_offline.wav"),
         f"in-person filename convention: {call['file_path']}",
     )
 

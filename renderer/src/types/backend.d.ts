@@ -271,6 +271,8 @@ export interface Capabilities {
 export interface AppSettings {
   app_settings_version: number;       // backend default 1
   debug_tap_trace: boolean;           // backend StrictBool, default false
+  /** Auto-start recording when a SaluteJazz meeting is detected. Default true. */
+  jazz_autorecord_enabled: boolean;
   /**
    * Empty string means "use the backend default" (resolved server-side
    * via storage.get_effective_recordings_dir()). Non-empty MUST be an
@@ -291,6 +293,7 @@ export interface AppSettings {
  */
 export interface AppSettingsPatch {
   debug_tap_trace?: boolean;
+  jazz_autorecord_enabled?: boolean;
   /** Empty string resets to default; absolute paths only. See AppSettings. */
   recordings_dir?: string;
 }
@@ -350,9 +353,10 @@ export interface StopRecordingResponse {
   duration_seconds: number;
   job_id: string;
   /**
-   * Always 'awaiting_confirmation' in practice — backend comment at
-   * recording.py:65 pins this to queue_manager.py:274. Typed as the
-   * full `JobState` union to mirror the backend Pydantic model 1:1
+   * 'queued' in practice: the backend auto-confirms recording jobs on
+   * stop (diarization ON, auto speaker count). Falls back to
+   * 'awaiting_confirmation' only if auto-confirm was skipped. Typed as
+   * the full `JobState` union to mirror the backend Pydantic model 1:1
    * rather than narrowing on the client side.
    */
   job_state: JobState;

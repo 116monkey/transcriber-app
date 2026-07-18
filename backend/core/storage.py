@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
 
 from . import app_settings as _app_settings_module
@@ -126,7 +127,12 @@ def unique_path(target_dir: Path, filename: str) -> Path:
 
 
 def safe_copy_to_inputs(src: Path) -> Path:
-    """Copy src into INPUTS_DIR, deduplicating the filename on collision.
+    """Copy src into INPUTS_DIR under a date-stamped name.
+
+    Target basename is YYYY-MM-DD_HH.MM.SS<ext> derived from src's mtime
+    (which on iPhone-imported files equals the recording moment). The
+    extension is lower-cased; an extensionless source yields a name with
+    no suffix. Collisions go through unique_path's " (1)", " (2)" tail.
 
     Returns the destination path actually written.
     """
@@ -134,7 +140,9 @@ def safe_copy_to_inputs(src: Path) -> Path:
 
     if not src.is_file():
         raise FileNotFoundError(f"Source file does not exist: {src}")
-    dest = unique_path(INPUTS_DIR, src.name)
+    stamp = datetime.fromtimestamp(src.stat().st_mtime).strftime("%Y-%m-%d_%H.%M.%S")
+    dest_name = f"{stamp}{src.suffix.lower()}"
+    dest = unique_path(INPUTS_DIR, dest_name)
     shutil.copy2(src, dest)
     return dest
 

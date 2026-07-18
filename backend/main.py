@@ -22,6 +22,7 @@ from backend.api.settings import router as settings_router  # noqa: E402
 from backend.api.transcripts import router as transcripts_router  # noqa: E402
 from backend.capture.aggregate_cleanup import cleanup_phantom_aggregates  # noqa: E402
 from backend.capture.hal_trace import is_tap_trace_enabled  # noqa: E402
+from backend.capture.jazz_watcher import JazzMeetingWatcher  # noqa: E402
 from backend.capture.recorder import Recorder  # noqa: E402
 from backend.core import storage  # noqa: E402
 from backend.core.app_settings import (  # noqa: E402
@@ -113,12 +114,21 @@ def create_app() -> FastAPI:
     # transcribe dies with ENOENT 'ffmpeg'.
     get_ffmpeg_executable()
 
+    # Auto-start of Jazz meeting recordings. POSTs to our own
+    # /recording/start on 127.0.0.1 (same surface as the Electron tray),
+    # so it must only run while the server is actually serving.
+    app.state.jazz_watcher = JazzMeetingWatcher(
+        base_url=f"http://{BACKEND_HOST}:{BACKEND_PORT}"
+    )
+
     @app.on_event("startup")
     async def _start_queue() -> None:
         await app.state.queue_manager.start()
+        await app.state.jazz_watcher.start()
 
     @app.on_event("shutdown")
     async def _stop_queue() -> None:
+        await app.state.jazz_watcher.stop()
         await app.state.queue_manager.stop()
 
     @app.get("/health")
