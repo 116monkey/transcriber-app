@@ -32,6 +32,7 @@ from pydantic import BaseModel
 
 from ..capture.base import RecorderStatus, RecordingMode
 from ..capture.coreaudio_ioproc import AggregateCaptureError
+from ..capture.mic_stream import MicStream
 from ..capture.recorder import Recorder
 from ..capture.tap_manager import ScreenRecordingPermissionError, TapError
 from ..core import storage
@@ -241,6 +242,20 @@ def _start_with_recovery(
                 {"attempt": attempt, "error": repr(exc)},
                 level=logging.WARNING,
             )
+            # -9986 is usually a stale PortAudio device snapshot (BT
+            # headset reconnected/switched profile), which no amount of
+            # plain retrying fixes — rescan before the next attempt.
+            # Safe here: the failed start left no PortAudio stream open.
+            try:
+                MicStream.reinitialize_portaudio()
+                log_event(logger, "recording_start_portaudio_reinit", {})
+            except Exception as reinit_exc:
+                log_event(
+                    logger,
+                    "recording_start_portaudio_reinit_failed",
+                    {"error": repr(reinit_exc)},
+                    level=logging.WARNING,
+                )
 
 
 @router.post(

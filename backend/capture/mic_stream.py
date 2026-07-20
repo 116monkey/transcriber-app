@@ -65,6 +65,26 @@ class MicStream:
 
     # --- public API ----------------------------------------------------
 
+    @staticmethod
+    def reinitialize_portaudio() -> None:
+        """Force PortAudio to rescan the audio device topology.
+
+        PortAudio snapshots the device list at initialization and never
+        refreshes it. After a Bluetooth headset reconnects or switches
+        profiles, the snapshot is stale and every InputStream open fails
+        with PortAudioError -9986 until re-init — observed live
+        2026-07-20 ("Pods Max": backend failed persistently while a
+        fresh process opened the same mic instantly); before this
+        existed, only a backend restart healed it.
+
+        MUST NOT be called while any PortAudio stream is open. The only
+        caller is the mic-retry path in api/recording.py, which runs
+        when no recording is active. System capture uses direct
+        CoreAudio IOProc, never PortAudio, so it cannot be affected.
+        """
+        sd._terminate()
+        sd._initialize()
+
     def start(self) -> None:
         with self._lifecycle_lock:
             if self._stream is not None:
