@@ -96,6 +96,19 @@ def case_mute_alone_then_speech_refires() -> None:
     _check(len(fired) == 2, f"expected documented re-fire, got {fired}")
 
 
+def case_browser_mic_mapping() -> None:
+    # Browsers run the machine on the mic flag alone via feed(0, mic):
+    # fires on a mic streak, ignores lobby-analog states, re-arms only
+    # after mic silence. Browser sound (music/video) never enters the
+    # machine, so it can neither trigger nor block re-arming.
+    logic = JazzTriggerLogic()
+    call1 = [(0, 1)] * 5      # mic active (browser call)
+    hangup = [(0, 0)] * JazzTriggerLogic.SILENT_STREAK
+    call2 = [(0, 1)] * 5
+    fired = _run(logic, call1 + hangup + call2)
+    _check(len(fired) == 2, f"expected 2 fires across 2 browser calls, got {fired}")
+
+
 CASES: list[tuple[str, Any]] = [
     ("lobby_no_trigger", case_lobby_does_not_trigger),
     ("meeting_triggers_once", case_meeting_triggers_once),
@@ -103,6 +116,7 @@ CASES: list[tuple[str, Any]] = [
     ("rearm_after_meeting", case_rearms_after_meeting_ends),
     ("short_silence_no_rearm", case_short_silence_does_not_rearm),
     ("mute_alone_refire_documented", case_mute_alone_then_speech_refires),
+    ("browser_mic_mapping", case_browser_mic_mapping),
 ]
 
 

@@ -2,23 +2,31 @@
 
 Polls the CoreAudio process object list (kAudioHardwarePropertyProcessObjectList)
 once per second and aggregates the per-process IsRunningInput / IsRunningOutput
-flags over every process whose bundle id starts with JAZZ_BUNDLE_PREFIX (the
-desktop app plays meeting audio from its "salutejazz.jazz-app.helper" child,
-so a prefix match is required — the parent bundle never opens audio).
+flags per watched bundle-id prefix. Two kinds of sources are watched:
 
-Observed flag behaviour (live-probed 2026-07-18 on the user's machine):
-    lobby / device preview   -> mic=1 sound=0
-    in meeting               -> mic=1 sound=1
-    mute while alone / left  -> mic=0 sound=0
+1. The Jazz desktop app (JAZZ_BUNDLE_PREFIX; meeting audio lives in its
+   "salutejazz.jazz-app.helper" child, so a prefix match is required).
+   Observed flag behaviour (live-probed 2026-07-18 on the user's machine):
+       lobby / device preview   -> mic=1 sound=0
+       in meeting               -> mic=1 sound=1
+       mute while alone / left  -> mic=0 sound=0
+   Trigger: `sound` held for SOUND_ON_STREAK samples (lobby does not fire).
 
-Trigger policy (auto-START only; stop is always manual, per product decision):
-    - Start when `sound` is 1 for SOUND_ON_STREAK consecutive samples.
-      The mic-only lobby state deliberately does NOT trigger.
-    - After a trigger, disarm until FULL silence (mic=0 AND sound=0) holds for
-      SILENT_STREAK consecutive samples, then re-arm for the next meeting.
-      This is what prevents an immediate restart after the user manually
-      stops the recording mid-meeting: the flags are still up, so no new
-      rising edge can occur until the meeting actually ends.
+2. Browsers (BROWSER_TARGETS: Yandex Browser, Comet). A browser's sound
+   flag is meaningless (music/video play constantly), so the trigger is the
+   browser's MIC flag instead — and because CoreAudio cannot say which site
+   opened the mic, a fired trigger is confirmed by asking the browser for
+   its tab URLs via AppleScript (osascript) and looking for a Jazz tab
+   (JAZZ_TAB_MARKERS). Mic without a Jazz tab = some other web call; no
+   recording. First AppleScript use triggers a one-time macOS Automation
+   consent prompt per browser. The browser is guaranteed to be running when
+   we query it (its audio process just went active), so osascript can never
+   accidentally launch it.
+
+Auto-START only; stop is always manual (product decision). After a trigger
+the source is disarmed until its signal is fully silent for SILENT_STREAK
+samples, then re-arms for the next meeting. This is what prevents an
+immediate restart after the user manually stops the recording mid-meeting.
 
 The recording itself is started by POSTing to our own REST endpoint on
 127.0.0.1 — the same integration surface the Electron tray uses — so the
@@ -34,8 +42,10 @@ import asyncio
 import json
 import struct
 import logging
+import subprocess
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from typing import Literal
 
 import CoreAudio
@@ -47,6 +57,24 @@ from .aggregate_cleanup import _as_str, _get_property_data, _get_property_size
 logger = get_logger("capture.jazz_watcher")
 
 JAZZ_BUNDLE_PREFIX = "salutejazz.jazz-app"
+
+# Substrings that mark a browser tab as a Jazz meeting page.
+JAZZ_TAB_MARKERS = ("jazz.sber.ru",)
+
+
+@dataclass(frozen=True)
+class BrowserTarget:
+    label: str             # short name for logs
+    bundle_prefix: str     # CoreAudio process bundle id prefix
+    applescript_name: str  # name osascript addresses the app by
+
+
+# Both are Chromium-based and share Chrome's AppleScript dictionary
+# (NSAppleScriptEnabled verified in their Info.plists, 2026-07-19).
+BROWSER_TARGETS: tuple[BrowserTarget, ...] = (
+    BrowserTarget("yandex", "ru.yandex.desktop.yandex-browser", "Yandex"),
+    BrowserTarget("comet", "ai.perplexity.comet", "Comet"),
+)
 
 _SYSTEM_OBJECT = getattr(CoreAudio, "kAudioObjectSystemObject", 1)
 
@@ -76,8 +104,10 @@ def _u32_flag(object_id: int, selector: int) -> int:
         return 0
 
 
-def sample_jazz_audio_flags() -> tuple[int, int]:
-    """Return aggregated (mic_active, sound_active) over all Jazz processes.
+def sample_audio_flags(
+    prefixes: tuple[str, ...],
+) -> dict[str, tuple[int, int]]:
+    """One enumeration pass; aggregated (mic, sound) per bundle-id prefix.
 
     Sync HAL calls — run via asyncio.to_thread from the event loop.
     """
@@ -88,7 +118,7 @@ def sample_jazz_audio_flags() -> tuple[int, int]:
     else:
         object_ids = [int(x) for x in data]
 
-    mic = sound = 0
+    flags: dict[str, list[int]] = {p: [0, 0] for p in prefixes}
     for object_id in object_ids:
         try:
             bundle = _as_str(
@@ -100,13 +130,43 @@ def sample_jazz_audio_flags() -> tuple[int, int]:
             )
         except Exception:
             continue
-        if not bundle or not bundle.startswith(JAZZ_BUNDLE_PREFIX):
+        if not bundle:
             continue
-        mic |= _u32_flag(object_id, _SEL_PROCESS_IS_RUNNING_INPUT)
-        sound |= _u32_flag(object_id, _SEL_PROCESS_IS_RUNNING_OUTPUT)
-        if mic and sound:
-            break
-    return mic, sound
+        for prefix in prefixes:
+            if bundle.startswith(prefix):
+                pair = flags[prefix]
+                pair[0] |= _u32_flag(object_id, _SEL_PROCESS_IS_RUNNING_INPUT)
+                pair[1] |= _u32_flag(object_id, _SEL_PROCESS_IS_RUNNING_OUTPUT)
+    return {p: (v[0], v[1]) for p, v in flags.items()}
+
+
+def browser_has_jazz_tab(target: BrowserTarget) -> tuple[bool | None, str]:
+    """Ask the browser for its tab URLs; look for a Jazz meeting tab.
+
+    Returns (found, error). found is None when the query itself failed
+    (Automation permission denied, dictionary mismatch, timeout) — callers
+    must treat that as "unknown", not as "no tab". Blocking; run via
+    asyncio.to_thread. Only call for a browser whose audio process is
+    live, so osascript cannot launch it as a side effect.
+    """
+    script = (
+        f'tell application "{target.applescript_name}" '
+        "to get URL of tabs of every window"
+    )
+    try:
+        proc = subprocess.run(
+            ["osascript", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, repr(exc)
+    if proc.returncode != 0:
+        return None, (proc.stderr or "").strip()[-300:]
+    found = any(marker in proc.stdout for marker in JAZZ_TAB_MARKERS)
+    return found, ""
 
 
 class JazzTriggerLogic:
@@ -165,7 +225,13 @@ class JazzMeetingWatcher:
 
     def __init__(self, base_url: str = "http://127.0.0.1:8765") -> None:
         self._base_url = base_url
-        self._logic = JazzTriggerLogic()
+        self._app_logic = JazzTriggerLogic()
+        self._browser_logics: dict[str, JazzTriggerLogic] = {
+            t.bundle_prefix: JazzTriggerLogic() for t in BROWSER_TARGETS
+        }
+        self._prefixes: tuple[str, ...] = (JAZZ_BUNDLE_PREFIX,) + tuple(
+            t.bundle_prefix for t in BROWSER_TARGETS
+        )
         self._task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
 
@@ -195,11 +261,22 @@ class JazzMeetingWatcher:
                 settings = app_settings.get_current()
                 enabled = settings is None or settings.jazz_autorecord_enabled
                 if enabled:
-                    mic, sound = await asyncio.to_thread(sample_jazz_audio_flags)
+                    flags = await asyncio.to_thread(
+                        sample_audio_flags, self._prefixes
+                    )
                     consecutive_errors = 0
-                    if self._logic.feed(mic, sound) == "start":
-                        await self._autostart()
-                # Disabled: freeze the state machine as-is. Flipping the
+                    mic, sound = flags[JAZZ_BUNDLE_PREFIX]
+                    if self._app_logic.feed(mic, sound) == "start":
+                        await self._autostart("app")
+                    for target in BROWSER_TARGETS:
+                        b_mic, _ = flags[target.bundle_prefix]
+                        # Browser sound is meaningless (music/video), so the
+                        # machine runs on the mic flag alone: feed(0, b_mic)
+                        # fires on a mic streak and re-arms on mic silence.
+                        logic = self._browser_logics[target.bundle_prefix]
+                        if logic.feed(0, b_mic) == "start":
+                            await self._browser_trigger(target)
+                # Disabled: freeze the state machines as-is. Flipping the
                 # toggle mid-meeting must not fire on a stale streak.
             except Exception as exc:
                 consecutive_errors += 1
@@ -216,8 +293,39 @@ class JazzMeetingWatcher:
             except asyncio.TimeoutError:
                 pass
 
-    async def _autostart(self) -> None:
-        log_event(logger, "jazz_meeting_detected", {})
+    async def _browser_trigger(self, target: BrowserTarget) -> None:
+        """Browser mic went active — confirm it's a Jazz tab, then start.
+
+        One retry after a short delay covers the "meeting page still
+        loading when the mic came up" race.
+        """
+        for attempt in (1, 2):
+            found, err = await asyncio.to_thread(browser_has_jazz_tab, target)
+            if found is None:
+                log_event(
+                    logger,
+                    "jazz_browser_tab_check_failed",
+                    {"browser": target.label, "error": err},
+                    level=logging.WARNING,
+                )
+                return
+            if found:
+                await self._autostart(f"browser:{target.label}")
+                return
+            if attempt == 1:
+                try:
+                    await asyncio.wait_for(self._stop_event.wait(), timeout=5.0)
+                    return  # shutting down
+                except asyncio.TimeoutError:
+                    pass
+        log_event(
+            logger,
+            "jazz_browser_mic_without_jazz_tab",
+            {"browser": target.label},
+        )
+
+    async def _autostart(self, source: str) -> None:
+        log_event(logger, "jazz_meeting_detected", {"source": source})
         status, body = await asyncio.to_thread(_post_recording_start, self._base_url)
         if status == 200:
             log_event(logger, "jazz_autostart_ok", {"response": body[:300]})

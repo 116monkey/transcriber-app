@@ -131,6 +131,32 @@ class Recorder:
         with self._lock:
             return self._last_stats
 
+    def reset_failed(self) -> bool:
+        """Recover from the terminal "failed" state back to "idle".
+
+        By the time _set_failed_locked ran, the failure rollback had
+        already torn down every HAL object (tap, aggregate, mic stream,
+        writer) — "failed" holds only diagnostic bookkeeping, so the
+        reset is pure bookkeeping too. Without this, "failed" is a dead
+        end: start() demands "idle" and stop() demands "recording", so
+        one transient mic-open error (e.g. Bluetooth PortAudioError
+        -9986) used to block all recording until a backend restart.
+
+        Returns True if a reset happened, False if state wasn't
+        "failed" (benign race — someone else already recovered it).
+        """
+        with self._lock:
+            if self._state != "failed":
+                return False
+            previous_error = self._error
+            self._reset_runtime_to_idle_locked()
+            log_event(
+                logger,
+                "recording_failed_state_reset",
+                {"previous_error": previous_error},
+            )
+            return True
+
     def start(self, output_path: Path, mode: RecordingMode) -> None:
         with self._lock:
             if self._state != "idle":

@@ -20,9 +20,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
+
+from sounddevice import PortAudioError
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel
@@ -170,12 +173,23 @@ def _runtime_error_payload(exc: RuntimeError) -> tuple[int, dict]:
     prefix = msg.split(":", 1)[0]
     if prefix == "recorder_not_idle":
         state = msg.partition("state=")[2] or None
-        return 409, {"error": "recorder_not_idle", "state": state}
+        return 409, {
+            "error": "recorder_not_idle",
+            "state": state,
+            "message": "Запись уже идёт — сначала остановите её.",
+        }
     if prefix == "recorder_already_stopping":
-        return 409, {"error": "recorder_already_stopping"}
+        return 409, {
+            "error": "recorder_already_stopping",
+            "message": "Запись уже останавливается, подождите пару секунд.",
+        }
     if prefix == "recorder_not_recording":
         state = msg.partition("state=")[2] or None
-        return 409, {"error": "recorder_not_recording", "state": state}
+        return 409, {
+            "error": "recorder_not_recording",
+            "state": state,
+            "message": "Сейчас ничего не записывается.",
+        }
     if prefix == "unknown_recording_mode":
         return 400, {"error": "unknown_recording_mode"}
     # Unknown RuntimeError — includes unknown_recording_mode_on_stop
@@ -185,6 +199,48 @@ def _runtime_error_payload(exc: RuntimeError) -> tuple[int, dict]:
 
 
 # ---- endpoints -----------------------------------------------------
+
+
+# Bluetooth mics (AirPods et al.) flake on open with PortAudioError
+# -9986 while they connect or switch audio profiles — observed twice on
+# 2026-07-20, both healed by simply trying again. Delays between retry
+# attempts, seconds; total worst-case start latency ≈ sum + 3 opens.
+MIC_RETRY_DELAYS: tuple[float, ...] = (1.5, 3.0)
+
+
+def _start_with_recovery(
+    recorder: Recorder, output_path: Path, mode: RecordingMode
+) -> None:
+    """recorder.start() + auto-reset of "failed" + transient-mic retry.
+
+    Before every attempt, a recorder parked in the terminal "failed"
+    state is reset to "idle" (recorder.reset_failed). That recovers both
+    from a previous request's failure (the stuck-in-failed bug) and from
+    our own previous attempt in this loop. PortAudioError attempts are
+    retried per MIC_RETRY_DELAYS; every other exception propagates
+    immediately to the endpoint's except-ladder.
+    """
+    for attempt, delay in enumerate((0.0,) + MIC_RETRY_DELAYS):
+        if delay:
+            time.sleep(delay)
+        if recorder.reset_failed():
+            log_event(
+                logger,
+                "recording_start_auto_reset_failed_state",
+                {"attempt": attempt},
+            )
+        try:
+            recorder.start(output_path, mode)
+            return
+        except PortAudioError as exc:
+            if attempt >= len(MIC_RETRY_DELAYS):
+                raise
+            log_event(
+                logger,
+                "recording_start_mic_retry",
+                {"attempt": attempt, "error": repr(exc)},
+                level=logging.WARNING,
+            )
 
 
 @router.post(
@@ -234,7 +290,7 @@ def start_recording(
     try:
         manager.set_recording_active(True)
         flag_owner = True
-        recorder.start(output_path, mode)
+        _start_with_recovery(recorder, output_path, mode)
     # ORDER MATTERS: subclasses first, bare RuntimeError last.
     # ScreenRecordingPermissionError IS-A TapError IS-A RuntimeError;
     # AggregateCaptureError IS-A RuntimeError. A bare `except
@@ -295,14 +351,49 @@ def start_recording(
         msg = str(exc)
         code, body = _runtime_error_payload(exc)
         if msg.startswith("recorder_not_idle"):
-            # Not our recording — DO NOT touch the flag.
+            # A LIVE recording elsewhere must keep the queue paused — but
+            # only then. recorder_not_idle also fires from states with no
+            # recording in flight (a "failed" race with another resetter);
+            # leaving the flag up there would pause the ASR queue until a
+            # backend restart (the 2026-07-20 stuck-queue incident).
+            live = recorder.get_status().state in (
+                "setting_up",
+                "recording",
+                "stopping",
+            )
+            if not live and flag_owner:
+                manager.set_recording_active(False)
             raise HTTPException(status_code=code, detail=body) from exc
-        # Real start failure: recorder rolled back to "idle" via its
-        # own _rollback_online/_rollback_in_person (recorder.py:178-185).
-        # Safe to release the flag we set.
+        # Real start failure: rollback tore the HAL down and parked the
+        # recorder in "failed" (next start auto-resets it). No recording
+        # is running — safe to release the flag we set.
         if flag_owner:
             manager.set_recording_active(False)
         raise HTTPException(status_code=code, detail=body) from exc
+    except PortAudioError as exc:
+        # Mic open failed even after MIC_RETRY_DELAYS retries. Before
+        # this rung existed, PortAudioError leaked as an unhandled 500
+        # AND skipped the flag cleanup — the second half of the
+        # stuck-queue incident.
+        if flag_owner:
+            manager.set_recording_active(False)
+        log_event(
+            logger,
+            "recording_start_mic_open_failed",
+            {"error": repr(exc)},
+            level=logging.ERROR,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "error": "mic_open_failed",
+                "message": (
+                    "Не удалось открыть микрофон. Такое бывает в момент "
+                    "подключения Bluetooth-наушников — попробуйте ещё раз "
+                    "через несколько секунд."
+                ),
+            },
+        ) from exc
 
     s = recorder.get_status()
     # Invariant after successful start(): state == "recording",

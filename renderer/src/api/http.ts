@@ -44,7 +44,10 @@ function formatMessage(status: number, detail: unknown): string {
     if (inner && typeof inner === 'object' && 'message' in inner) {
       const message = (inner as { message: unknown }).message;
       if (typeof message === 'string' && message.trim().length > 0) {
-        return `Backend ${status}: ${message}`;
+        // A structured human-readable message needs no technical prefix —
+        // "Backend 409: Запись уже идёт" reads like a stack trace,
+        // "Запись уже идёт" reads like an answer.
+        return message;
       }
     }
   }

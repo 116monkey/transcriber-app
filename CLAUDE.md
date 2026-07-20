@@ -78,7 +78,7 @@ Excluded from MVP:
 - Recording supports two modes: online_meeting (dual-channel via Process Tap) and in_person_meeting (mono via mic only).
 - Each backend start runs capability probe and phantom aggregate cleanup.
 - Diagnostic bundle export is required.
-- capture/jazz_watcher.py polls CoreAudio process objects (1 Hz) and auto-STARTS an online_meeting recording when the SaluteJazz desktop app (salutejazz.jazz-app*) begins playing meeting audio; stop is always manual. Toggle: app_settings.jazz_autorecord_enabled (default true). It POSTs to our own /recording/start — never bypasses the API start sequence.
+- capture/jazz_watcher.py polls CoreAudio process objects (1 Hz) and auto-STARTS an online_meeting recording when a SaluteJazz meeting begins; stop is always manual. Toggle: app_settings.jazz_autorecord_enabled (default true). It POSTs to our own /recording/start — never bypasses the API start sequence. Two source kinds: the desktop app (salutejazz.jazz-app*, trigger = sound flag; lobby mic-only does not fire) and browsers (Yandex Browser, Comet; trigger = browser mic flag confirmed by an AppleScript tab-URL check for jazz.sber.ru — needs one-time macOS Automation consent per browser).
 
 ## File Ownership
 - electron/: only desktop shell, IPC, backend supervision.

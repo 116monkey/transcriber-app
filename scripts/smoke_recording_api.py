@@ -25,6 +25,14 @@ fake QueueManager into app.state and asserting:
      diarization ON + auto speaker count); flag transitions True →
      False around submit(); filename uses online- prefix.
   8. in_person_meeting → filename uses in-person- prefix, channels=1.
+  9. Recorder parked in "failed" → next start auto-resets it and
+     succeeds (recording.py:_start_with_recovery + recorder.reset_failed).
+ 10. Transient PortAudioError on mic open → retried per MIC_RETRY_DELAYS
+     and succeeds.
+ 11. Persistent PortAudioError → 503 {error: mic_open_failed}, flag
+     released (was leaking as unhandled 500 + stuck flag).
+ 12. recorder_not_idle 409 with NO live recording (stale-state race) →
+     flag released; queue must not stay paused (2026-07-20 incident).
 
 Exit codes:
     0 — all green.
@@ -44,8 +52,13 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import FastAPI  # noqa: E402
+from sounddevice import PortAudioError  # noqa: E402
 
+import backend.api.recording as recording_api  # noqa: E402
 from backend.api.recording import router as recording_router  # noqa: E402
+
+# Retry delays are real seconds in prod; zero them so smoke runs instantly.
+recording_api.MIC_RETRY_DELAYS = (0.0, 0.0)
 from backend.capture.base import (  # noqa: E402
     RecorderStatus,
     RecordingMode,
@@ -142,6 +155,7 @@ class FakeRecorder:
         self._file_path: str | None = None
         self._error: str | None = None
         self.start_raises: BaseException | None = None
+        self.start_always_raises: BaseException | None = None
         self.stop_raises: BaseException | None = None
         self.stop_returns: RecordingResult | None = None
         self.start_calls: int = 0
@@ -160,14 +174,32 @@ class FakeRecorder:
                 error=self._error,
             )
 
+    def reset_failed(self) -> bool:
+        # Mirrors the real Recorder.reset_failed contract: only a "failed"
+        # recorder resets; anything else is a no-op returning False.
+        with self._lock:
+            if self._state != "failed":
+                return False
+            self._state = "idle"
+            self._error = None
+            return True
+
     def start(self, output_path: Path, mode: RecordingMode) -> None:
         with self._lock:
             self.start_calls += 1
             if self._state != "idle":
                 raise RuntimeError(f"recorder_not_idle: state={self._state}")
+            if self.start_always_raises is not None:
+                # Mirrors the real recorder: a failed start parks in "failed".
+                self._state = "failed"
+                self._error = repr(self.start_always_raises)
+                raise self.start_always_raises
             if self.start_raises is not None:
                 exc = self.start_raises
                 self.start_raises = None  # one-shot
+                if isinstance(exc, PortAudioError):
+                    self._state = "failed"
+                    self._error = repr(exc)
                 raise exc
             self._state = "recording"
             self._recording_id = f"fake-{self.start_calls}"
@@ -500,6 +532,75 @@ def case_happy_stop_creates_job() -> None:
     _check(s["state"] == "idle", f"post-stop state={s['state']}")
 
 
+def case_failed_state_auto_resets() -> None:
+    app, rec, qm = _build_app()
+    rec._state = "failed"
+    rec._error = "PortAudioError('Internal PortAudio error', -9986)"
+    r = _call(app, "POST", "/recording/start", {"mode": "online_meeting"})
+    _check(r.status == 200, f"start from failed code={r.status} body={r.text}")
+    _check(
+        rec.get_status().state == "recording",
+        f"state={rec.get_status().state} expected recording",
+    )
+    _check(qm.recording_active is True, "flag should be up: recording is live")
+
+
+def case_transient_mic_error_retried() -> None:
+    app, rec, qm = _build_app()
+    rec.start_raises = PortAudioError(
+        "Error opening InputStream: Internal PortAudio error", -9986
+    )
+    r = _call(app, "POST", "/recording/start", {"mode": "online_meeting"})
+    _check(r.status == 200, f"retry start code={r.status} body={r.text}")
+    _check(rec.start_calls == 2, f"start_calls={rec.start_calls} expected 2")
+    _check(qm.recording_active is True, "flag should be up after recovered start")
+
+
+def case_persistent_mic_error_503_and_flag_released() -> None:
+    app, rec, qm = _build_app()
+    rec.start_always_raises = PortAudioError(
+        "Error opening InputStream: Internal PortAudio error", -9986
+    )
+    r = _call(app, "POST", "/recording/start", {"mode": "online_meeting"})
+    _check(r.status == 503, f"mic fail code={r.status} body={r.text}")
+    body = r.json()["detail"]
+    _check(body["error"] == "mic_open_failed", f"error={body}")
+    _check(
+        rec.start_calls == 3,
+        f"start_calls={rec.start_calls} expected 3 (1 + 2 retries)",
+    )
+    _check(
+        qm.recording_active is False,
+        f"flag stuck True after mic failure: history={qm.flag_history}",
+    )
+
+
+def case_stale_not_idle_409_releases_flag() -> None:
+    # Race shape from the 2026-07-20 incident: start() answers
+    # recorder_not_idle, but no recording is actually live (recorder sat
+    # in "failed" and someone else lost the reset race). The flag must
+    # come back down or the ASR queue stays paused until restart.
+    class StuckRecorder(FakeRecorder):
+        def reset_failed(self) -> bool:
+            return False  # simulate losing the reset race
+
+        def start(self, output_path: Path, mode: RecordingMode) -> None:
+            with self._lock:
+                self.start_calls += 1
+                raise RuntimeError("recorder_not_idle: state=failed")
+
+    app, rec, qm = _build_app()
+    stuck = StuckRecorder()
+    stuck._state = "failed"
+    app.state.recorder = stuck
+    r = _call(app, "POST", "/recording/start", {"mode": "online_meeting"})
+    _check(r.status == 409, f"stale 409 code={r.status} body={r.text}")
+    _check(
+        qm.recording_active is False,
+        f"flag stuck True on stale 409: history={qm.flag_history}",
+    )
+
+
 def case_in_person_filename_prefix() -> None:
     app, rec, qm = _build_app()
     r1 = _call(app, "POST", "/recording/start", {"mode": "in_person_meeting"})
@@ -528,6 +629,10 @@ CASES: list[tuple[str, Any]] = [
     ("aggregate_error_503", case_aggregate_error_returns_503),
     ("happy_stop", case_happy_stop_creates_job),
     ("in_person_filename", case_in_person_filename_prefix),
+    ("failed_state_auto_resets", case_failed_state_auto_resets),
+    ("transient_mic_error_retried", case_transient_mic_error_retried),
+    ("persistent_mic_error_503", case_persistent_mic_error_503_and_flag_released),
+    ("stale_not_idle_409_releases_flag", case_stale_not_idle_409_releases_flag),
 ]
 
 
