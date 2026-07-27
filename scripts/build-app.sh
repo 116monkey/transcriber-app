@@ -57,19 +57,38 @@ if [ -z "$APP_PATH" ]; then
 fi
 echo "Built: $APP_PATH"
 
-echo "[4/4] Ad-hoc codesign whole .app..."
+echo "[4/4] Codesign whole .app..."
+# Sign with the STABLE local identity when present, else fall back to
+# ad-hoc. The stable identity ("TranscriberApp Local Signing", created by
+# scripts/create-signing-identity.sh) keeps the code signature — and thus
+# the TCC designated requirement — constant across rebuilds, so macOS
+# keeps the Microphone / "Screen & System Audio Recording" grants. Ad-hoc
+# re-signs with a new hash every build, which silently dropped the System
+# Audio Recording grant and broke Process Tap capture (incident 2026-07-27).
 # --deep covers the embedded TranscriberBackend onedir, Python.framework
-# inside it, all helper apps. --force replaces any prior signature when
-# re-building. We DO NOT pass --options runtime because hardenedRuntime
-# is disabled (package.json mac.hardenedRuntime=false) — adding
-# runtime-options here would re-enable hardened load checks and break
-# numba/torch unsigned-executable-memory.
-codesign --force --deep --sign - "$APP_PATH"
-# Sanity: confirm Signature=adhoc (codesign exits 0 even on no-op).
-codesign -dv --verbose=2 "$APP_PATH" 2>&1 | grep -q 'Signature=adhoc' || {
-  echo "ERROR: ad-hoc signature not applied on $APP_PATH"
-  exit 1
-}
+# inside it, all helper apps. --force replaces any prior signature. We DO
+# NOT pass --options runtime because hardenedRuntime is disabled
+# (package.json mac.hardenedRuntime=false) — adding runtime-options here
+# would re-enable hardened load checks and break numba/torch
+# unsigned-executable-memory.
+SIGN_ID="TranscriberApp Local Signing"
+if security find-certificate -c "$SIGN_ID" >/dev/null 2>&1; then
+  echo "  signing with stable identity: $SIGN_ID"
+  codesign --force --deep --sign "$SIGN_ID" "$APP_PATH"
+  codesign -dv --verbose=2 "$APP_PATH" 2>&1 | grep -q "Authority=$SIGN_ID" || {
+    echo "ERROR: stable signature not applied on $APP_PATH"
+    exit 1
+  }
+else
+  echo "  WARNING: identity '$SIGN_ID' not found — falling back to ad-hoc."
+  echo "  TCC permissions will drop on next rebuild. Run"
+  echo "  scripts/create-signing-identity.sh to fix this permanently."
+  codesign --force --deep --sign - "$APP_PATH"
+  codesign -dv --verbose=2 "$APP_PATH" 2>&1 | grep -q 'Signature=adhoc' || {
+    echo "ERROR: ad-hoc signature not applied on $APP_PATH"
+    exit 1
+  }
+fi
 # Sanity: bundle id must match com.transcriberapp.desktop (TCC stability).
 # `defaults read` interprets a non-absolute path as a domain name and
 # silently fails; pass through realpath so the script works regardless

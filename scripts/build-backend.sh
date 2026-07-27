@@ -38,14 +38,25 @@ if [ ! -d "$BACKEND_DIR" ] || [ ! -x "$BACKEND_BIN" ]; then
   exit 1
 fi
 
-echo "[2/3] Ad-hoc codesign backend onedir..."
+echo "[2/3] Codesign backend onedir..."
 # --deep covers the bundled Python.framework, numpy/torch/mlx .so's, etc.
-# --force replaces any previous adhoc signature when re-building.
-codesign --force --deep --sign - "$BACKEND_DIR"
-# Verify Signature=adhoc is now present (sanity check — codesign exits
-# 0 even on no-op when the bundle layout is unusual).
-codesign -dv --verbose=2 "$BACKEND_BIN" 2>&1 | grep -q 'Signature=adhoc' || {
-  echo "ERROR: ad-hoc signature missing on $BACKEND_BIN"
+# --force replaces any previous signature when re-building. Prefer the
+# stable local identity (see scripts/create-signing-identity.sh and the
+# rationale in build-app.sh) so the whole chain is signed consistently;
+# fall back to ad-hoc if it isn't set up. The TCC-critical signature is
+# the outer .app in build-app.sh — this keeps the standalone backend and
+# its health-smoke consistent with it.
+SIGN_ID="TranscriberApp Local Signing"
+if security find-certificate -c "$SIGN_ID" >/dev/null 2>&1; then
+  codesign --force --deep --sign "$SIGN_ID" "$BACKEND_DIR"
+  SIGN_CHECK="Authority=$SIGN_ID"
+else
+  echo "  WARNING: identity '$SIGN_ID' not found — ad-hoc fallback."
+  codesign --force --deep --sign - "$BACKEND_DIR"
+  SIGN_CHECK="Signature=adhoc"
+fi
+codesign -dv --verbose=2 "$BACKEND_BIN" 2>&1 | grep -q "$SIGN_CHECK" || {
+  echo "ERROR: signature not applied on $BACKEND_BIN"
   exit 1
 }
 

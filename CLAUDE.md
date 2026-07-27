@@ -46,7 +46,7 @@ Excluded from MVP:
 - System capture: direct CoreAudio IOProc, NEVER via PortAudio.
 - macOS bindings: pyobjc-framework-CoreAudio, pyobjc-framework-Cocoa, pyobjc-framework-AVFoundation.
 - Preprocessing: ffmpeg (LGPL build, in extraResources).
-- Packaging: PyInstaller onedir + electron-builder + ad-hoc codesign.
+- Packaging: PyInstaller onedir + electron-builder + codesign with a STABLE local self-signed identity ("TranscriberApp Local Signing"), ad-hoc only as fallback.
 
 ## Non-Negotiable Rules
 - Never run heavy ASR or diarization in Electron main or renderer process.
@@ -95,7 +95,7 @@ Excluded from MVP:
 4. Keep diffs small.
 5. Do not refactor unrelated files.
 6. Do not "freshen up" dependencies as part of any task.
-7. Never silently skip ad-hoc codesigning in build scripts.
+7. Never silently skip codesigning in build scripts. Prefer the stable local identity "TranscriberApp Local Signing" (scripts/create-signing-identity.sh); it keeps the TCC designated requirement constant across rebuilds so Microphone / "Screen & System Audio Recording" grants survive. Ad-hoc re-signs with a new hash every build and silently drops the System Audio Recording grant → Process Tap captures digital silence on the system-audio (R) channel while mic still works. Ad-hoc is a fallback only.
 8. Never silently drop multiprocessing.freeze_support() during refactoring.
 9. When unsure about HAL/CoreAudio behavior, ask. Do not invent calls.
 10. Refer to docs/architecture.md for full v3 context AND docs/architecture-v4-diarization.md for v4 deltas (three scenarios, diarization, transcript_version=2). Where they conflict, v4 wins.
